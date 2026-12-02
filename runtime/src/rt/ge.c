@@ -822,10 +822,10 @@ static void ws_decide(const VFmt *vf, uint32_t vbase, uint32_t ibase, int idxfmt
          * full-screen effects; squeezing leaves the window's sides uncovered, and an effect's
          * pieces must all be treated alike or they no longer line up.
          * Only when the draw really covers a big part of the screen (the effects above are full,
-         * half or quarter-screen quads): the scene's own cameras stay at 480:272 too when the
-         * window is maximized or made fullscreen after the game set them up, and then small
-         * pieces of a model (hair, straps, gloves) must be squeezed like the rest of it or they
-         * tear off it (issue #7). */
+         * half or quarter-screen quads): a scene camera can still be squeezed (one the game set up
+         * with its own aspect), and then small pieces of a model (hair, straps, gloves) must be
+         * squeezed like the rest of it or they tear off it (issue #7). Cameras set up through
+         * cam_setup follow the window when it changes shape (twinstick.c ws_cam_follow, #22). */
         if (s_draw_ws < 0.999f && count <= 16 && ws_big_on_screen(vf, vbase, ibase, idxfmt, count)) s_draw_ws = 1.0f;
         if (g_drawlog_on == 1) fprintf(stderr, "WS persp n=%d -> x scale %.4f\n", count, s_draw_ws);
         return;

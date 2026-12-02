@@ -853,16 +853,53 @@ static void ease_view(uint32_t src, const float *eye, const float *tgt, double t
     }
 }
 
+/* Widescreen cameras set up through cam_setup: the camera object keeps its aspect at +0x570
+ * (also used by the game's own visibility test) and rebuilds its projection when the byte at
+ * +0x680 is set (0x08B43704). The window can change shape after that (maximized, fullscreen,
+ * Aspect ratio switched in the Esc menu): give those cameras the new aspect then, or the game
+ * keeps rendering and culling for the old shape and ge.c has to squeeze it (issue #22: at 32:9
+ * after starting in a 16:9 window, walls and shop windows came apart). */
+#define WS_CAMS 16
+static uint32_t s_ws_cam[WS_CAMS];
+static float s_ws_cam_a[WS_CAMS];   /* the aspect we gave it */
+static void ws_cam_note(uint32_t cam, float a) {
+    int f = -1;
+    for (int i = 0; i < WS_CAMS; i++) {
+        if (s_ws_cam[i] == cam) { f = i; break; }
+        if (f < 0 && !s_ws_cam[i]) f = i;
+    }
+    if (f < 0) { memmove(s_ws_cam, s_ws_cam + 1, (WS_CAMS - 1) * sizeof *s_ws_cam);
+                 memmove(s_ws_cam_a, s_ws_cam_a + 1, (WS_CAMS - 1) * sizeof *s_ws_cam_a); f = WS_CAMS - 1; }
+    s_ws_cam[f] = cam; s_ws_cam_a[f] = a;
+}
+static void ws_cam_follow(float want) {
+    static float last = 0.0f;
+    if (want == last) return;
+    last = want;
+    for (int i = 0; i < WS_CAMS; i++) {
+        const uint32_t c = s_ws_cam[i];
+        if (!c) continue;
+        /* only while it still holds what we gave it (a freed or reused object won't) */
+        if (rdf(c + 0x570u) != s_ws_cam_a[i] || MEM_R8(c + 0x680u) > 1) { s_ws_cam[i] = 0; continue; }
+        if (s_ws_cam_a[i] == want) continue;
+        wrf(c + 0x570u, want); MEM_W8(c + 0x680u, 1);
+        if (getenv("SR_WSLOG")) fprintf(stderr, "widescreen: camera 0x%08x aspect %.4f -> %.4f\n", c, s_ws_cam_a[i], want);
+        s_ws_cam_a[i] = want;
+    }
+}
+
 int sr_func_hook(CpuState *s, uint32_t addr) {
     /* code mods (mods/<name>/, compiled in by scripts/build.sh) come first and may replace */
     { extern int sr_mods_hook(CpuState *s, uint32_t addr); if (sr_mods_hook(s, addr)) return 1; }
+    {   extern float g_ge_ws;
+        ws_cam_follow(480.0f / 272.0f * (g_ge_ws > 1.0f ? g_ge_ws : 1.0f)); }
     /* Widescreen: give the game's cameras the window's aspect ratio, so it renders and culls
      * a wider view itself (ge.c then only squeezes draws that still use the PSP's 480:272). */
     if (addr == HOOK_CAM_PROJECTION || addr == HOOK_CAM_SETUP) {
         extern float g_ge_ws;
         const float psp = 480.0f / 272.0f, want = psp * (g_ge_ws > 1.0f ? g_ge_ws : 1.0f);
         if (addr == HOOK_CAM_SETUP) {
-            if (fabsf(s->f[13] - psp) < 0.01f) s->f[13] = want;
+            if (fabsf(s->f[13] - psp) < 0.01f) { s->f[13] = want; ws_cam_note(s->r[4], want); }
         } else {
             uint32_t w = MEM_R32(s->r[4] + 0x264u); float a; memcpy(&a, &w, 4);
             if (fabsf(a - psp) < 0.01f || a > psp) { memcpy(&w, &want, 4); MEM_W32(s->r[4] + 0x264u, w); }

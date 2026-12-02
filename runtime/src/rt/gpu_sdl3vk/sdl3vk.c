@@ -1132,11 +1132,13 @@ int sdl3vk_init(const char *title) {
 
 /* ---- input -------------------------------------------------------------------------- */
 
+static volatile int s_test_ww, s_test_wh;
 static void poll_input(int *quit) {
     SDL_Event ev;
     static int loaded = 0;
     if (!loaded) { bind_load(); loaded = 1; }
     vq_apply();                                   /* SR_VPAD test inputs */
+    if (s_test_ww > 0 && s_win) { SDL_SetWindowSize(s_win, s_test_ww, s_test_wh); s_test_ww = 0; }
     SDL_UpdateJoysticks();
     while (SDL_PollEvent(&ev)) {
         switch (ev.type) {
@@ -1348,6 +1350,8 @@ void sdl3vk_mouse_look(float *yaw, float *pitch) {
     s_mdx = s_mdy = 0.0f;
 }
 void sdl3vk_mouse_test(float dx, float dy) { s_mouse_cap = 1; s_mdx += dx; s_mdy += dy; }   /* ctrl "mouse" */
+static volatile int s_test_ww = 0, s_test_wh = 0;   /* ctrl "winsize": resize the window while the game runs */
+void sdl3vk_winsize_test(int w, int h) { s_test_wh = h; s_test_ww = w; }
 int  sdl3vk_sens_steps(void) { int n = s_sens_steps; s_sens_steps = 0; return n; }
 int  sdl3vk_cam_reset(void) { int n = s_camreset; s_camreset = 0; return n; }
 
