@@ -1770,8 +1770,10 @@ static void ensure_room(uint32_t verts) {
 
 /* ---- primitive hooks ---------------------------------------------------------------------- */
 
+static int skip_draw(void);
 static int hook_tri(const GeVtx *A, const GeVtx *B, const GeVtx *C, int persp) {
     if (!s_ready) return 0;
+    if (skip_draw()) return 1;
     static int nocull = -1;
     if (nocull < 0) nocull = getenv("SR_NOCULL") ? 1 : 0;
     Batch b;
@@ -2319,6 +2321,18 @@ static int fi_replay(Target *disp, float t) {
             const int kind = have ? 0 : !memcmp(x->pv, pvc, sizeof(x->pv)) ? 1 : 2;
             const int skin = ((x->key[0] >> 9) & 3) != 0;
             s_fi_stat[skin][kind]++;
+        }
+        {   /* SR_FIDBG4="x0 x1 y0 y1" (NDC): every draw whose origin is inside, every 30th replay */
+            static int dbg4 = -1; static float bx[4];
+            if (dbg4 < 0) { const char *e = getenv("SR_FIDBG4"); dbg4 = e && sscanf(e, "%f %f %f %f", &bx[0], &bx[1], &bx[2], &bx[3]) == 4; }
+            float a[2];
+            if (dbg4 && (s_cnt_interp % 30) == 0 && fi_origin(x->m, a) && a[0] >= bx[0] && a[0] <= bx[1] && a[1] >= bx[2] && a[1] <= bx[3]) {
+                float b[2] = { 0, 0 }; if (j >= 0) fi_origin(prev->d[j].m, b);
+                fprintf(stderr, "FIDBG4 n%lu draw %d key %x/%u/%u/%06x occ %u/%u prev %u -> %d pocc %d skin %d hp %d have %d mainpv %d o %.4f,%.4f <- %.4f,%.4f jump %.3f\n",
+                        (unsigned long)s_cnt_interp, i, x->key[0], x->key[1], x->key[2], x->key[3], x->occ, fi_count(cur, x->key),
+                        fi_count(prev, x->key), j, j >= 0 ? (int)prev->d[j].occ : -1, ((x->key[0] >> 9) & 3) != 0, x->has_prev, have,
+                        !memcmp(x->pv, pvc, sizeof(x->pv)), a[0], a[1], b[0], b[1], j >= 0 ? fi_screen_jump(prev->d[j].m, x->m) : -1.0f);
+            }
         }
         if (!have && !memcmp(x->pv, pvc, sizeof(x->pv))) { memcpy(R, cam, sizeof(R)); have = 1; }
         if (!have || x->vp[0] == 0.0f || x->vp[1] == 0.0f || x->vp[2] == 0.0f) continue;   /* drawn as is */
