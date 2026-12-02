@@ -3,6 +3,15 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.21 - 2026-12-02
+
+- widescreen works right when you change the window after the game started (maximize,
+  fullscreen, dragging it to 32:9, or switching Aspect ratio in the Esc menu). the game's camera
+  kept the old shape before, so shop windows and wall pieces slid around and left holes. thanks
+  for #22
+
+no need to press "Prepare game" again this time
+
 ## 0.9.20 - 2026-11-26
 
 - LT in safe rooms (anywhere aya can't aim) doesn't make her snap to the camera anymore, and the
