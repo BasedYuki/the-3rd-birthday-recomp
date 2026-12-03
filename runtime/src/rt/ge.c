@@ -1367,13 +1367,21 @@ static void read_nrm_skinned(uint32_t addr, const VFmt *vf, const float *w, int 
  * framebuffer format/width + occurrence). A draw found in the previous frame transforms its
  * vertices a second time with those matrices (transform_vtx_clip -> pcx..pcw), so the
  * in-between frame can put every vertex halfway, limbs included, instead of moving the
- * whole mesh with its first bone. */
-typedef struct { uint32_t k[6]; int used; float bone[96], world[12], view[12], proj[16]; } SkinRec;
+ * whole mesh with its first bone. Same-key draws (two identical barriers, a squad of soldiers)
+ * pair with the previous frame's nearest one by world position, not by draw order: the game
+ * depth-sorts them, so their order flips as the camera turns, and pairing by order put both
+ * halfway between each other in the in-between frame (#22). */
+typedef struct { uint32_t k[6]; int used, taken; float org[3], bone[96], world[12], view[12], proj[16]; } SkinRec;
 #define SKIN_HASH 4096
+#define SKIN_FAR 256.0f   /* farther than this in one frame is not the same object (world units) */
 static SkinRec *s_skin[2];
 int g_ge_interp_on = 0;   /* gui.c: frame interpolation is on (else no tracking cost) */
 static int s_skin_cur = 0, s_skin_n = 0;
 static const SkinRec *s_skin_prev = NULL;   /* the current draw's previous-frame matrices */
+static unsigned s_skin_swaps = 0;   /* pairings that differ from draw order (SR_SKINDBG) */
+static float s_skin_far, s_skin_near;
+static int s_skin_dbg = 0;
+static unsigned s_skin_hist[6];
 static uint32_t skin_hash(const uint32_t *k) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < 6; i++) { h ^= k[i]; h *= 16777619u; }
@@ -1399,17 +1407,42 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
     memcpy(slot->k, k, sizeof(k)); slot->used = 1; s_skin_n++;
     memcpy(slot->bone, ge.bone, sizeof(slot->bone)); memcpy(slot->world, ge.world, sizeof(slot->world));
     memcpy(slot->view, ge.view, sizeof(slot->view)); memcpy(slot->proj, ge.proj, sizeof(slot->proj));
-    const SkinRec *prev = s_skin[s_skin_cur ^ 1];
-    uint32_t i = skin_hash(k) & (SKIN_HASH - 1);
-    while (prev[i].used) {
-        if (!memcmp(prev[i].k, k, sizeof(k))) { s_skin_prev = &prev[i]; break; }
-        i = (i + 1) & (SKIN_HASH - 1);
+    mat43_mul(ge.world, ge.bone[9], ge.bone[10], ge.bone[11], &slot->org[0], &slot->org[1], &slot->org[2]);
+    SkinRec *prev = s_skin[s_skin_cur ^ 1], *best = NULL;
+    float bd = 0.0f;
+    for (k[5] = 0;; k[5]++) {   /* every occurrence of this key last frame; take the nearest free one */
+        uint32_t i = skin_hash(k) & (SKIN_HASH - 1);
+        while (prev[i].used && memcmp(prev[i].k, k, sizeof(k))) i = (i + 1) & (SKIN_HASH - 1);
+        if (!prev[i].used) break;
+        if (prev[i].taken) continue;
+        const float dx = prev[i].org[0] - slot->org[0], dy = prev[i].org[1] - slot->org[1], dz = prev[i].org[2] - slot->org[2];
+        const float dd = dx*dx + dy*dy + dz*dz;
+        if (dd < SKIN_FAR * SKIN_FAR && (!best || dd < bd)) { best = &prev[i]; bd = dd; }
     }
+    if (best) best->taken = 1;
+    if (best && s_skin_dbg) { const float d = sqrtf(bd); s_skin_hist[d < 0.1f ? 0 : d < 1 ? 1 : d < 10 ? 2 : d < 100 ? 3 : d < 1000 ? 4 : 5]++; }
+    if (best && best->k[5] != slot->k[5] && s_skin_dbg) {   /* how far the draw-order partner was */
+        uint32_t i = skin_hash(slot->k) & (SKIN_HASH - 1);
+        while (prev[i].used && memcmp(prev[i].k, slot->k, sizeof(k))) i = (i + 1) & (SKIN_HASH - 1);
+        if (prev[i].used) {
+            const float dx = prev[i].org[0] - slot->org[0], dy = prev[i].org[1] - slot->org[1], dz = prev[i].org[2] - slot->org[2];
+            const float od = sqrtf(dx*dx + dy*dy + dz*dz);
+            s_skin_swaps++;
+            if (od > s_skin_far) s_skin_far = od;
+            if (sqrtf(bd) > s_skin_near) s_skin_near = sqrtf(bd);
+        }
+    }
+    s_skin_prev = best;
     return s_skin_prev;
 }
 /* frame boundary (gui.c, with gegpu_interp_frame) */
 void ge_interp_frame(void) {
     if (!s_skin[0]) return;
+    static int dbg = -1, nf = 0;
+    if (dbg < 0) s_skin_dbg = dbg = getenv("SR_SKINDBG") != NULL;
+    if (dbg && ++nf % 300 == 0) { fprintf(stderr, "skin: %u draws paired out of order in 300 frames (draw-order partner up to %.2f away, chosen up to %.2f)\n", s_skin_swaps, s_skin_far, s_skin_near); s_skin_swaps = 0; s_skin_far = s_skin_near = 0;
+        fprintf(stderr, "skin: paired distance <0.1 %u, <1 %u, <10 %u, <100 %u, <1000 %u, more %u\n", s_skin_hist[0], s_skin_hist[1], s_skin_hist[2], s_skin_hist[3], s_skin_hist[4], s_skin_hist[5]);
+        memset(s_skin_hist, 0, sizeof(s_skin_hist)); }
     s_skin_cur ^= 1;
     memset(s_skin[s_skin_cur], 0, SKIN_HASH * sizeof(SkinRec));
     s_skin_n = 0;
