@@ -3,6 +3,15 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.22 - 2026-12-03
+
+- 60fps doesn't mix up identical things anymore. two barriers side by side could merge into one
+  for a frame and the soldiers behind them popped out, because the game sorts them by distance
+  and the order flips when the camera turns. same thing likely made the lit trees jump. thanks
+  for #22
+
+no need to press "Prepare game" again this time
+
 ## 0.9.21 - 2026-12-02
 
 - widescreen works right when you change the window after the game started (maximize,
