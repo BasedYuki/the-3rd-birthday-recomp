@@ -3,6 +3,16 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.23 - 2026-12-03
+
+- widescreen doesn't hide things at the sides anymore. the game decides what's on screen with
+  its own copy of the camera that always assumed the psp's 480 pixel wide screen, so at 21:9 or
+  32:9 barriers, soldiers and other stuff vanished before they reached the edge. it uses the
+  real width now. thanks for #22
+
+you'll need to press "Prepare game" once more after updating (the launcher will tell you),
+your saves and settings stay
+
 ## 0.9.22 - 2026-12-03
 
 - 60fps doesn't mix up identical things anymore. two barriers side by side could merge into one
