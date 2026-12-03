@@ -11,6 +11,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include "recomp.h"
+#include "game_addrs.h"
 #ifndef SR_VERSION
 #define SR_VERSION "0.0.0"
 #endif
@@ -57,6 +58,10 @@ static int load_game(void) {
         extern uint8_t *g_patch_flags;
         uint8_t *(*pf)(void) = (uint8_t *(*)(void))(void *)GetProcAddress(m, "sr_game_patch_flags");
         g_patch_flags = pf ? pf() : NULL;
+        /* not a cheat: the visibility test uses the camera's own aspect (issue #22, widescreen
+         * culling; same result at 480:272). SR_WSCULL=0 leaves the game's (tests: A/B). */
+        const char *wc = getenv("SR_WSCULL");
+        if (g_patch_flags) g_patch_flags[PATCH_WS_CULL] = (uint8_t)!(wc && *wc == '0');
     }
     return 1;
 }

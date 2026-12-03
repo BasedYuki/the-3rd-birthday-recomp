@@ -80,6 +80,10 @@ static void handle(SOCKET c, char *line) {
         extern void sdl3vk_winsize_test(int, int); sdl3vk_winsize_test((int)a, (int)b); reply(c, "ok\n");
     } else if (!strcmp(cmd, "write") && sscanf(line, "%*s %lx %lx", &a, &b) == 2) {     /* test: one guest word */
         MEM_W32((uint32_t)a, (uint32_t)b); reply(c, "ok\n");
+    } else if (!strcmp(cmd, "patch") && sscanf(line, "%*s %lu %lu", &a, &b) == 2 && a < 64) {   /* test: switch an instruction patch */
+        extern uint8_t *g_patch_flags;
+        if (g_patch_flags) g_patch_flags[a] = (uint8_t)b;
+        reply(c, g_patch_flags ? "ok\n" : "err no patches\n");
     } else if (!strcmp(cmd, "vmouse") && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {   /* test: mouse button event */
         extern void sdl3vk_vmouse_button(int, int); sdl3vk_vmouse_button((int)a, (int)b); reply(c, "ok\n");
     } else if (!strcmp(cmd, "vbtn") && sscanf(line, "%*s %lu %lu", &a, &b) == 2) {   /* SR_VPAD: SDL gamepad button */

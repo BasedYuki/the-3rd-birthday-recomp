@@ -97,3 +97,10 @@ no_damage    = ["0x0896D6A4=0xC48E0370", "0x0896D6B0=0xE48E036C"]
 inf_ammo     = ["0x08970884=0x00000000"]
 # Infinite grenades: the new grenade count (sw $s0, 0x1bc($v0)) is not stored.
 inf_grenades = ["0x08970CC8=0x00000000"]
+# Widescreen culling (issue #22, not a cheat: the runtime switches it on at start). Every frame
+# the camera rebuild (0x08B43704) builds its projection P (+0x2b0, x scale cot / aspect +0x570)
+# and a copy Q for the object visibility test (+0x2f0; view x Q at +0x330, read by 0x08B460E8),
+# whose x scale is focal(+0x684) * 2 / 480: the PSP screen's width, so with a wider aspect the
+# game culled anything past the PSP's 480:272 frame. Q's x is P's x instead (lwc1 $f0, 0($a3),
+# $a3 = P), which is the same number at 480:272.
+ws_cull      = ["0x08B43904=0xC4E00000"]
