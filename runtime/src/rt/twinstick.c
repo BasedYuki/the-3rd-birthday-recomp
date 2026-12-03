@@ -904,8 +904,8 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             uint32_t w = MEM_R32(s->r[4] + 0x264u); float a; memcpy(&a, &w, 4);
             if (fabsf(a - psp) < 0.01f || a > psp) { memcpy(&w, &want, 4); MEM_W32(s->r[4] + 0x264u, w); }
         }
-        if (getenv("SR_WSLOG")) fprintf(stderr, "widescreen: camera %s aspect -> %.4f\n",
-                                        addr == HOOK_CAM_SETUP ? "setup" : "projection", want);
+        if (getenv("SR_WSLOG")) fprintf(stderr, "widescreen: camera %s 0x%08x aspect -> %.4f\n",
+                                        addr == HOOK_CAM_SETUP ? "setup" : "projection", s->r[4], want);
         return 0;
     }
     init_once();
