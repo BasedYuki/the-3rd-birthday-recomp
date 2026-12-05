@@ -1370,8 +1370,13 @@ static void read_nrm_skinned(uint32_t addr, const VFmt *vf, const float *w, int 
  * whole mesh with its first bone. Same-key draws (two identical barriers, a squad of soldiers)
  * pair with the previous frame's nearest one by world position, not by draw order: the game
  * depth-sorts them, so their order flips as the camera turns, and pairing by order put both
- * halfway between each other in the in-between frame (#22). */
-typedef struct { uint32_t k[6]; int used, taken; float org[3], bone[96], world[12], view[12], proj[16]; } SkinRec;
+ * halfway between each other in the in-between frame (#22). "Nearest" compares every bone the
+ * draw is skinned with (the GE applies vertex weight i to bone i, so bones 0..w_n-1), in world
+ * space: the pieces one character is split into can share a key and even a first bone, and
+ * with the first bone alone a fast move paired a thigh with the other leg's piece (#22, #31:
+ * legs, arms and hair stretching at 60 fps). Two pieces with the same bones are interchangeable
+ * here (same matrices, same result). SR_SKINPAIR=bone0 / order: the older pairings (tests). */
+typedef struct { uint32_t k[6]; int used, taken, nb; float bp[8][3], bone[96], world[12], view[12], proj[16]; } SkinRec;
 #define SKIN_HASH 4096
 #define SKIN_FAR 256.0f   /* farther than this in one frame is not the same object (world units) */
 static SkinRec *s_skin[2];
@@ -1382,12 +1387,37 @@ static unsigned s_skin_swaps = 0;   /* pairings that differ from draw order (SR_
 static float s_skin_far, s_skin_near;
 static int s_skin_dbg = 0;
 static unsigned s_skin_hist[6];
+static int s_skin_mode = -1;
+static unsigned s_skin_b0n, s_skin_b0diff;   /* SR_SKINDBG: matches, and those where bone0 alone picks another */
+/* SR_SKINDBG spike check: how far each vertex of a matched skinned draw moves on screen between
+ * the two frames (|dx|+|dy| in NDC). A vertex moving far more than the rest of its draw is a
+ * spike in the in-between frame (wrong previous bones). */
+#define SPK_MAX 8192
+static float s_spk[SPK_MAX]; static int s_spk_n = 0;
+static unsigned s_spk_frame = 0;
+static uint32_t s_spk_k[6]; static float s_spk_ws, s_spk_p[4];   /* the draw being checked */
+static unsigned s_spk_draws = 0, s_spk_bad = 0; static float s_spk_worst = 0.0f;
+static int spk_cmp(const void *a, const void *b) { const float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static void spk_eval(void) {
+    if (s_spk_n >= 8) {
+        qsort(s_spk, (size_t)s_spk_n, sizeof(float), spk_cmp);
+        const float med = s_spk[s_spk_n / 2], mx = s_spk[s_spk_n - 1];
+        s_spk_draws++;
+        if (mx > 0.05f && mx > 8.0f * med + 0.02f) {
+            s_spk_bad++; if (mx > s_spk_worst) s_spk_worst = mx;
+            if (s_spk_bad <= 40) fprintf(stderr, "skin: spike f%u key %08x/%u/%u tex %08x occ %u n=%d med %.4f max %.4f ws %.4f proj0 %.4f/%.4f w %.4f/%.4f\n",
+                s_spk_frame, s_spk_k[0], s_spk_k[1], s_spk_k[2], s_spk_k[3], s_spk_k[5], s_spk_n, med, mx, s_spk_ws, s_spk_p[0], s_spk_p[1], s_spk_p[2], s_spk_p[3]);
+        }
+    }
+    s_spk_n = 0;
+}   /* 0 bones (default), 1 first bone only, 2 draw order */
 static uint32_t skin_hash(const uint32_t *k) {
     uint32_t h = 2166136261u;
     for (int i = 0; i < 6; i++) { h ^= k[i]; h *= 16777619u; }
     return h;
 }
 static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
+    if (s_skin_dbg) spk_eval();
     s_skin_prev = NULL;
     if (!g_ge_interp_on || vf->through || !vf->w_n) return NULL;
     if (!s_skin[0]) {
@@ -1407,25 +1437,51 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
     memcpy(slot->k, k, sizeof(k)); slot->used = 1; s_skin_n++;
     memcpy(slot->bone, ge.bone, sizeof(slot->bone)); memcpy(slot->world, ge.world, sizeof(slot->world));
     memcpy(slot->view, ge.view, sizeof(slot->view)); memcpy(slot->proj, ge.proj, sizeof(slot->proj));
-    mat43_mul(ge.world, ge.bone[9], ge.bone[10], ge.bone[11], &slot->org[0], &slot->org[1], &slot->org[2]);
-    SkinRec *prev = s_skin[s_skin_cur ^ 1], *best = NULL;
-    float bd = 0.0f;
+    slot->nb = vf->w_n < 1 ? 1 : vf->w_n > 8 ? 8 : vf->w_n;
+    for (int j = 0; j < slot->nb; j++)
+        mat43_mul(ge.world, ge.bone[12*j + 9], ge.bone[12*j + 10], ge.bone[12*j + 11], &slot->bp[j][0], &slot->bp[j][1], &slot->bp[j][2]);
+    if (s_skin_mode < 0) { const char *e = getenv("SR_SKINPAIR"); s_skin_mode = !e ? 0 : !strcmp(e, "bone0") ? 1 : !strcmp(e, "order") ? 2 : 0; }
+    SkinRec *prev = s_skin[s_skin_cur ^ 1], *best = NULL, *best0 = NULL;
+    float bd = 0.0f, bd0 = 0.0f;
     for (k[5] = 0;; k[5]++) {   /* every occurrence of this key last frame; take the nearest free one */
         uint32_t i = skin_hash(k) & (SKIN_HASH - 1);
         while (prev[i].used && memcmp(prev[i].k, k, sizeof(k))) i = (i + 1) & (SKIN_HASH - 1);
         if (!prev[i].used) break;
         if (prev[i].taken) continue;
-        const float dx = prev[i].org[0] - slot->org[0], dy = prev[i].org[1] - slot->org[1], dz = prev[i].org[2] - slot->org[2];
-        const float dd = dx*dx + dy*dy + dz*dz;
+        if (s_skin_mode == 2) { if (k[5] == slot->k[5]) { best = &prev[i]; bd = 0.0f; break; } continue; }
+        const int nb = s_skin_mode == 1 ? 1 : (prev[i].nb < slot->nb ? prev[i].nb : slot->nb);
+        float dd = 0.0f;   /* mean squared distance of the bones */
+        for (int j = 0; j < nb; j++) {
+            const float dx = prev[i].bp[j][0] - slot->bp[j][0], dy = prev[i].bp[j][1] - slot->bp[j][1], dz = prev[i].bp[j][2] - slot->bp[j][2];
+            dd += dx*dx + dy*dy + dz*dz;
+        }
+        dd /= (float)nb;
         if (dd < SKIN_FAR * SKIN_FAR && (!best || dd < bd)) { best = &prev[i]; bd = dd; }
+        if (s_skin_dbg) {   /* what bone0 alone would pick */
+            const float dx = prev[i].bp[0][0] - slot->bp[0][0], dy = prev[i].bp[0][1] - slot->bp[0][1], dz = prev[i].bp[0][2] - slot->bp[0][2];
+            const float d0 = dx*dx + dy*dy + dz*dz;
+            if (d0 < SKIN_FAR * SKIN_FAR && (!best0 || d0 < bd0)) { best0 = &prev[i]; bd0 = d0; }
+        }
     }
+    if (s_skin_dbg && best) { s_skin_b0n++; if (best0 != best) s_skin_b0diff++; }
     if (best) best->taken = 1;
-    if (best && s_skin_dbg) { const float d = sqrtf(bd); s_skin_hist[d < 0.1f ? 0 : d < 1 ? 1 : d < 10 ? 2 : d < 100 ? 3 : d < 1000 ? 4 : 5]++; }
+    if (s_skin_dbg) { memcpy(s_spk_k, slot->k, sizeof(s_spk_k)); s_spk_ws = s_draw_ws;
+        s_spk_p[0] = best ? best->proj[0] : 0.0f; s_spk_p[1] = ge.proj[0];
+        s_spk_p[2] = best ? best->world[9] : 0.0f; s_spk_p[3] = ge.world[9]; }
+    if (best && s_skin_dbg) {   /* how far the chosen one's bones are (all bones, whatever the mode) */
+        float pd = 0.0f; const int nb = best->nb < slot->nb ? best->nb : slot->nb;
+        for (int j = 0; j < nb; j++) {
+            const float dx = best->bp[j][0] - slot->bp[j][0], dy = best->bp[j][1] - slot->bp[j][1], dz = best->bp[j][2] - slot->bp[j][2];
+            pd += dx*dx + dy*dy + dz*dz;
+        }
+        const float d = sqrtf(pd / (float)(nb ? nb : 1));
+        s_skin_hist[d < 0.1f ? 0 : d < 1 ? 1 : d < 10 ? 2 : d < 100 ? 3 : d < 1000 ? 4 : 5]++;
+    }
     if (best && best->k[5] != slot->k[5] && s_skin_dbg) {   /* how far the draw-order partner was */
         uint32_t i = skin_hash(slot->k) & (SKIN_HASH - 1);
         while (prev[i].used && memcmp(prev[i].k, slot->k, sizeof(k))) i = (i + 1) & (SKIN_HASH - 1);
         if (prev[i].used) {
-            const float dx = prev[i].org[0] - slot->org[0], dy = prev[i].org[1] - slot->org[1], dz = prev[i].org[2] - slot->org[2];
+            const float dx = prev[i].bp[0][0] - slot->bp[0][0], dy = prev[i].bp[0][1] - slot->bp[0][1], dz = prev[i].bp[0][2] - slot->bp[0][2];
             const float od = sqrtf(dx*dx + dy*dy + dz*dz);
             s_skin_swaps++;
             if (od > s_skin_far) s_skin_far = od;
@@ -1442,7 +1498,11 @@ void ge_interp_frame(void) {
     if (dbg < 0) s_skin_dbg = dbg = getenv("SR_SKINDBG") != NULL;
     if (dbg && ++nf % 300 == 0) { fprintf(stderr, "skin: %u draws paired out of order in 300 frames (draw-order partner up to %.2f away, chosen up to %.2f)\n", s_skin_swaps, s_skin_far, s_skin_near); s_skin_swaps = 0; s_skin_far = s_skin_near = 0;
         fprintf(stderr, "skin: paired distance <0.1 %u, <1 %u, <10 %u, <100 %u, <1000 %u, more %u\n", s_skin_hist[0], s_skin_hist[1], s_skin_hist[2], s_skin_hist[3], s_skin_hist[4], s_skin_hist[5]);
-        memset(s_skin_hist, 0, sizeof(s_skin_hist)); }
+        memset(s_skin_hist, 0, sizeof(s_skin_hist));
+        fprintf(stderr, "skin: bone0 alone would pick another partner in %u of %u matches\n", s_skin_b0diff, s_skin_b0n); s_skin_b0diff = s_skin_b0n = 0;
+        fprintf(stderr, "skin: spikes in %u of %u matched draws (worst %.3f)\n", s_spk_bad, s_spk_draws, s_spk_worst);
+        s_spk_bad = s_spk_draws = 0; s_spk_worst = 0.0f; }
+    if (dbg) { spk_eval(); s_spk_frame++; }
     s_skin_cur ^= 1;
     memset(s_skin[s_skin_cur], 0, SKIN_HASH * sizeof(SkinRec));
     s_skin_n = 0;
@@ -1525,6 +1585,8 @@ static void transform_vtx_clip(uint32_t addr, const VFmt *vf, CVtx *o) {
         mat44_mul(s_skin_prev->proj, vx, vy, vz, &o->pcx, &o->pcy, &o->pcz, &o->pcw);
         o->pcx *= s_draw_ws;
         if (o->pcw == 0.0f) o->pcw = 1e-9f;
+        if (s_skin_dbg && o->cw > 0.0f && o->pcw > 0.0f && s_spk_n < SPK_MAX)   /* spike check */
+            s_spk[s_spk_n++] = fabsf(o->cx / o->cw - o->pcx / o->pcw) + fabsf(o->cy / o->cw - o->pcy / o->pcw);
     }
 
     /* Fog factor from view-space depth: 1 = no fog, 0 = full fog (PPSSPP convention).

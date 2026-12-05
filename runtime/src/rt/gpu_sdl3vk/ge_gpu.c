@@ -2100,12 +2100,40 @@ static int fi_origin(const float *m, float *o) {       /* where a draw's own ori
     o[0] = m[12] / m[15]; o[1] = m[13] / m[15];
     return 1;
 }
+static int inv44(const float *m, float *o);
+/* Where a previous-frame draw's origin lands seen through the current frame's camera pvc (NDC):
+ * its clip position taken back to the world with its own view-projection, then forward with
+ * pvc. Comparing draws on screen frame against frame paired the wrong ones while the camera
+ * turned fast (everything shifts on screen, a neighbour's old place can be nearer), twice as
+ * soon with widescreen, which fits twice the view in the same screen (#22, #31: barriers
+ * sliding into each other, hair strips and other same-key pieces stretching at 60 fps). With
+ * the camera still this is the plain screen origin (menus, #11).
+ * Only draws on the main camera in both frames are taken through it: the game sometimes puts an
+ * object's own transform into the GE view matrix, and taking such a pv back to the world gives
+ * the object's local origin, the same for every candidate, so all of them would look equally
+ * near. Those keep the on-screen comparison. */
+static const float *s_fi_pvp, *s_fi_pvc;   /* main cameras of the previous / current frame (fi_replay) */
+static float s_fi_pvp_inv[16]; static int s_fi_pvp_ok;
+static int fi_origin_prev(const FiDraw *p, const float *pvc, float *o) {
+    static int old = -1; if (old < 0) old = getenv("SR_FIOLDMATCH") ? 1 : 0;   /* tests: the on-screen comparison */
+    if (old || !s_fi_pvp_ok || !s_fi_pvc || !memcmp(p->pv, pvc, sizeof(p->pv)) ||
+        memcmp(p->pv, s_fi_pvp, sizeof(p->pv)) || memcmp(pvc, s_fi_pvc, sizeof(p->pv))) return fi_origin(p->m, o);
+    const float *cinv = s_fi_pvp_inv;
+    const float c[4] = { p->m[12], p->m[13], p->m[14], p->m[15] };
+    float w[4], q[4];
+    for (int r = 0; r < 4; r++) w[r] = cinv[r] * c[0] + cinv[4 + r] * c[1] + cinv[8 + r] * c[2] + cinv[12 + r] * c[3];
+    for (int r = 0; r < 4; r++) q[r] = pvc[r] * w[0] + pvc[4 + r] * w[1] + pvc[8 + r] * w[2] + pvc[12 + r] * w[3];
+    if (fabsf(q[3]) < 1e-6f) return 0;
+    o[0] = q[0] / q[3]; o[1] = q[1] / q[3];
+    return 1;
+}
 /* The previous frame's draw for x. Draws with the same key are told apart by their order in the
  * frame, but when one of them comes or goes (a blinking "NEW" tag in a menu, issue #11) the
  * order shifts and each gets paired with its neighbour, so the in-between frame drew it halfway
  * to the other's place (scrolling the pause menu moved its rows by two). Take the nearest one
  * on screen instead (up to FI_NEAREST_MAX same-key draws), each
  * previous draw at most once; a draw with no free partner is not interpolated. */
+static int s_fi_dbg5 = -1; static unsigned long s_fi_dbg5_n, s_fi_dbg5_diff; static float s_fi_dbg5_old, s_fi_dbg5_newmax;   /* SR_FIDBG5 */
 #define FI_NEAREST_MAX 256   /* the pause menu draws 46 rows of text with one key */
 static uint8_t s_fi_used[FI_MAX_DRAWS];
 /* When the two frames have a different number of draws with this key (a letter of the Game
@@ -2115,6 +2143,7 @@ static uint8_t s_fi_used[FI_MAX_DRAWS];
  * still let the Game Over letters' little corner marks swap places. */
 #define FI_SAME_POS 0.005f
 static int fi_match(const FiFrame *f, const FiFrame *cur, const FiDraw *x) {
+    if (s_fi_dbg5 < 0) s_fi_dbg5 = getenv("SR_FIDBG5") ? 1 : 0;
     const uint32_t n = fi_count(f, x->key);
     const int strict = n != fi_count(cur, x->key);
     float ox[2];
@@ -2125,21 +2154,43 @@ static int fi_match(const FiFrame *f, const FiFrame *cur, const FiDraw *x) {
         if (j < 0 || s_fi_used[j]) return -1;
         if (strict && have_o) {
             float oj[2];
-            if (!fi_origin(f->d[j].m, oj) || fabsf(oj[0] - ox[0]) + fabsf(oj[1] - ox[1]) > FI_SAME_POS) return -1;
+            if (!fi_origin_prev(&f->d[j], x->pv, oj) || fabsf(oj[0] - ox[0]) + fabsf(oj[1] - ox[1]) > FI_SAME_POS) return -1;
         }
         s_fi_used[j] = 1;
         return j;
     }
     FiDraw q = *x;
     int best = -1; float bd = 1e30f;
+    int obest = -1; float obd = 1e30f;   /* SR_FIDBG5: what the old on-screen comparison picked */
     for (uint32_t k = 0; k < n; k++) {
         q.occ = k;
         const int j = fi_find(f, &q);
         if (j < 0 || s_fi_used[j]) continue;
         float oj[2];
-        if (!fi_origin(f->d[j].m, oj)) continue;
+        if (s_fi_dbg5) {
+            float o2[2];
+            if (fi_origin(f->d[j].m, o2)) {
+                const float d2 = (o2[0] - ox[0]) * (o2[0] - ox[0]) + (o2[1] - ox[1]) * (o2[1] - ox[1]);
+                if (d2 < obd) { obd = d2; obest = j; }
+            }
+        }
+        if (!fi_origin_prev(&f->d[j], x->pv, oj)) continue;
         const float d = (oj[0] - ox[0]) * (oj[0] - ox[0]) + (oj[1] - ox[1]) * (oj[1] - ox[1]);
         if (d < bd) { bd = d; best = j; }
+    }
+    if (s_fi_dbg5 && n > 1) {
+        s_fi_dbg5_n++;
+        if (obest != best && best >= 0 && obest >= 0) {
+            s_fi_dbg5_diff++;
+            float oo[2];   /* where the old pick really was, seen through this frame's camera */
+            if (fi_origin_prev(&f->d[obest], x->pv, oo)) {
+                const float od = sqrtf((oo[0] - ox[0]) * (oo[0] - ox[0]) + (oo[1] - ox[1]) * (oo[1] - ox[1]));
+                s_fi_dbg5_old += od; if (sqrtf(bd) > s_fi_dbg5_newmax) s_fi_dbg5_newmax = sqrtf(bd);
+            }
+        }
+        if (s_fi_dbg5_n % 5000 == 0) { fprintf(stderr, "FIDBG5 %lu of %lu same-key matches differ from on-screen nearest\n", s_fi_dbg5_diff, 5000UL);
+            if (s_fi_dbg5_diff) fprintf(stderr, "FIDBG5   there: new pick up to %.4f away, old pick %.4f away on average (NDC)\n", s_fi_dbg5_newmax, s_fi_dbg5_old / (float)s_fi_dbg5_diff);
+            s_fi_dbg5_diff = 0; s_fi_dbg5_old = s_fi_dbg5_newmax = 0.0f; }
     }
     if (best >= 0 && strict && bd > FI_SAME_POS * FI_SAME_POS) best = -1;
     if (best >= 0) s_fi_used[best] = 1;
@@ -2281,6 +2332,7 @@ static int fi_replay(Target *disp, float t) {
         if (!inv44(pvc, inv)) return -1;
         mul44(mid, inv, cam);
     }
+    s_fi_pvp = pvp; s_fi_pvc = pvc; s_fi_pvp_ok = inv44(pvp, s_fi_pvp_inv);
     memset(s_fi_used, 0, (size_t)prev->nd);
     for (int i = 0; i < cur->nd; i++) {
         const FiDraw *x = &cur->d[i];
