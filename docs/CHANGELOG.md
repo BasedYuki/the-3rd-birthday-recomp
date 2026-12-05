@@ -3,6 +3,18 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.24 - 2026-12-06
+
+- 60fps in widescreen doesn't smear barriers, hair and clothing anymore when you turn the camera
+  fast. identical pieces got matched with their neighbour for the in-between frame, now the
+  camera turn is taken into account first. thanks for #22 and #31
+- legs and arms at 60fps are matched by all their bones instead of one, so they shouldn't get
+  mixed up while running anymore. thanks for #22 and #31
+- with free aim on, the game's lock-on doesn't drop anymore the moment the mouse twitches. it
+  lets go only when you actually turn the aim. thanks for #31
+
+no need to press "Prepare game" again this time
+
 ## 0.9.23 - 2026-12-03
 
 - widescreen doesn't hide things at the sides anymore. the game decides what's on screen with
