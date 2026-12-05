@@ -123,6 +123,8 @@ static int s_aim_pending = 0;                        /* L just pressed: the turn
 static float s_aim_look = 0.0f;                      /* where the view looked when L was pressed */
 static int s_aim_active = 0;                         /* free aim sets Aya's facing */
 static int s_aim_moved = 0;                          /* the mouse / right stick moved the aim (this L press) */
+static float s_aim_turned = 0.0f;                   /* how far they turned it (radians, this L press) */
+#define LOCK_BREAK 0.06f                             /* turn that drops the game's lock-on (radians) */
 static int s_aim_stick = 0;                          /* this aim ignores free aim: feed the stick instead */
 static float s_aim_yaw = 0.0f;                       /* the facing it sets (radians, look convention) */
 static float s_aim_pitch = 0.0f;                     /* and the aim's elevation (radians, up > 0) */
@@ -256,9 +258,13 @@ void sr_twinstick_tick(void) {
             rx *= fabsf(rx);                         /* squared response, like the camera */
             if (s_inv_y) { mpitch = -mpitch; ry = -ry; }
             ry *= fabsf(ry);
-            if (myaw != 0.0f || mpitch != 0.0f || rx * rx + ry * ry > 0.0004f) s_aim_moved = 1;
-            s_aim_yaw += -myaw - rx * YAW_RATE * s_speed * dt;
-            s_aim_pitch += -mpitch - ry * PITCH_RATE * s_speed * dt;
+            const float dyaw = -myaw - rx * YAW_RATE * s_speed * dt, dpitch = -mpitch - ry * PITCH_RATE * s_speed * dt;
+            /* A lock-on is only dropped by a real turn: any mouse count dropped it before, and a
+             * mouse always twitches a little when L is pressed, so it seemed not to lock (#31). */
+            s_aim_turned += fabsf(dyaw) + fabsf(dpitch);
+            if (s_aim_turned > LOCK_BREAK) s_aim_moved = 1;
+            s_aim_yaw += dyaw;
+            s_aim_pitch += dpitch;
             if (s_aim_pitch > AIM_PITCH_MAX) s_aim_pitch = AIM_PITCH_MAX;
             if (s_aim_pitch < -AIM_PITCH_MAX) s_aim_pitch = -AIM_PITCH_MAX;
             const float pi = 3.14159265f;
@@ -423,7 +429,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     const int stick_idle = abs((int)*lx - 128) < 40 && abs((int)*ly - 128) < 40;
     if (s_free_aim) {                  /* free aim turns Aya itself, from the first frame of aiming */
         if (l && !prev_l && s_view_look_ok && s_ticks - s_hook_tick <= 4) { s_aim_look = s_view_look; s_aim_pending = 1; }
-        if (!l) { aim_release(); s_aim_pending = s_aim_moved = s_aim_stick = 0; }
+        if (!l) { aim_release(); s_aim_pending = s_aim_moved = s_aim_stick = 0; s_aim_turned = 0.0f; }
     } else if (l && !prev_l && stick_idle && !s_noaim_area && fabsf(s_yaw_off) > 0.2f && s_ticks - s_hook_tick <= 4) {
         phase = AIM_TURN_SAMPLES;
         fprintf(stderr, "twinstick: aim along the camera (turning Aya %.2f rad first)\n", s_yaw_off);
