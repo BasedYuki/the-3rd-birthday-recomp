@@ -2370,8 +2370,8 @@ static int fi_replay(Target *disp, float t) {
             }
         }
         {   /* matching statistics (stats line): 0 matched, 1 camera only, 2 drawn as is */
-            const int kind = have ? 0 : !memcmp(x->pv, pvc, sizeof(x->pv)) ? 1 : 2;
             const int skin = ((x->key[0] >> 9) & 3) != 0;
+            const int kind = have || (skin && x->has_prev) ? 0 : !memcmp(x->pv, pvc, sizeof(x->pv)) ? 1 : 2;
             s_fi_stat[skin][kind]++;
         }
         {   /* SR_FIDBG4="x0 x1 y0 y1" (NDC): every draw whose origin is inside, every 30th replay */
@@ -2386,14 +2386,33 @@ static int fi_replay(Target *disp, float t) {
                         !memcmp(x->pv, pvc, sizeof(x->pv)), a[0], a[1], b[0], b[1], j >= 0 ? fi_screen_jump(prev->d[j].m, x->m) : -1.0f);
             }
         }
+        /* A skinned draw whose last-frame bones were found (skin_track, ge.c) carries every
+         * vertex's previous position, so it moves on its own whether or not the draw matching
+         * here paired it. It used to need that pairing too: a running body part never passes the
+         * "same place" check used when a key's count changes, so that piece stayed in this
+         * frame's pose while the pieces around it moved halfway back, and the seams opened at
+         * the hips and shoulders (#22, #31). */
+        const int skin_pv = x->has_prev && ((x->key[0] >> 9) & 3);
+        {   /* SR_FIDBG6=1: skinned draws with last-frame bones that the draw matching did not pair */
+            static int dbg6 = -1, n6 = 0;
+            if (dbg6 < 0) dbg6 = getenv("SR_FIDBG6") ? 1 : 0;
+            float a[2] = { 0, 0 };
+            if (dbg6 && skin_pv && j < 0 && n6 < 400 && fi_origin(x->m, a)) {
+                n6++;
+                fprintf(stderr, "FIDBG6 n%lu draw %d key %x/%u/%u/%06x occ %u/%u prev %u origin %.3f,%.3f\n",
+                        (unsigned long)s_cnt_interp, i, x->key[0], x->key[1], x->key[2], x->key[3], x->occ,
+                        fi_count(cur, x->key), fi_count(prev, x->key), a[0], a[1]);
+            }
+        }
         if (!have && !memcmp(x->pv, pvc, sizeof(x->pv))) { memcpy(R, cam, sizeof(R)); have = 1; }
+        if (!have && skin_pv) { memset(R, 0, sizeof(R)); R[0] = R[5] = R[10] = R[15] = 1.0f; have = 1; }
         if (!have || x->vp[0] == 0.0f || x->vp[1] == 0.0f || x->vp[2] == 0.0f) continue;   /* drawn as is */
         memcpy(v->R, R, sizeof(R));
         v->vs[0] = x->vp[0]; v->vs[1] = x->vp[1]; v->vs[2] = x->vp[2]; v->vs[3] = 1.0f;
         v->vc[0] = x->vp[3] - x->off[0]; v->vc[1] = x->vp[4] - x->off[1]; v->vc[2] = x->vp[5];
-        /* matched skinned draw whose vertices carry last frame's positions: every vertex moves
-         * halfway on its own (limbs too); R stays the fallback for vertices without one */
-        if (x->has_prev && j >= 0 && ((x->key[0] >> 9) & 3)) { v->vs[3] = 2.0f; v->vc[3] = t; }
+        /* skinned draw whose vertices carry last frame's positions: every vertex moves halfway
+         * on its own (limbs too); R stays the fallback for vertices without one */
+        if (skin_pv) { v->vs[3] = 2.0f; v->vc[3] = t; }
     }
 
     /* every target the frame drew into was copied to its shadow before its first draw
