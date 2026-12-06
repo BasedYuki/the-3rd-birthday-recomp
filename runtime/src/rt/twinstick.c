@@ -412,9 +412,21 @@ static void analog_move(uint32_t btn, uint8_t lx, uint8_t ly) {
     wrf(s_aya + 0x40, sn); wrf(s_aya + 0x48, c);
 }
 
+/* Turn Aya to face where the camera looks, in place, through her root matrix (as analog_move
+ * does). Returns 0 when she can't be turned that way (not on her feet, no camera). */
+static int face_camera(void) {
+    if (!aya_live() || !s_view_look_ok || s_suspended) return 0;
+    if (fabsf(rdf(s_aya + 0x24)) > 0.01f || fabsf(rdf(s_aya + 0x44)) > 0.01f) return 0;   /* upright only */
+    const float c = cosf(s_view_look), sn = sinf(s_view_look);
+    wrf(s_aya + 0x20, c);  wrf(s_aya + 0x28, -sn);
+    wrf(s_aya + 0x40, sn); wrf(s_aya + 0x48, c);
+    return 1;
+}
+
 #define AIM_TURN_SAMPLES 10
+#define AIM_FACE_SAMPLES 4   /* L waits two game frames while she is turned in place */
 void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
-    static int on = -1, phase = 0, prev_l = 0;
+    static int on = -1, phase = 0, prev_l = 0, in_place = 0;
     init_once();
     if (on < 0) { const char *e = getenv("SR_TWINSTICK_AIMTURN"); on = s_on && !(e && e[0] == '0'); }
     s_moving = abs((int)*lx - 128) >= 40 || abs((int)*ly - 128) >= 40;   /* recentre input */
@@ -431,15 +443,21 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
         if (l && !prev_l && s_view_look_ok && s_ticks - s_hook_tick <= 4) { s_aim_look = s_view_look; s_aim_pending = 1; }
         if (!l) { aim_release(); s_aim_pending = s_aim_moved = s_aim_stick = 0; s_aim_turned = 0.0f; }
     } else if (l && !prev_l && stick_idle && !s_noaim_area && fabsf(s_yaw_off) > 0.2f && s_ticks - s_hook_tick <= 4) {
-        phase = AIM_TURN_SAMPLES;
-        fprintf(stderr, "twinstick: aim along the camera (turning Aya %.2f rad first)\n", s_yaw_off);
+        /* Turned in place: feeding "stick forward" made her take a step before aiming, on nearly
+         * every L press with the modern camera, which is rarely right behind her (#31). The old
+         * way stays for when she can't be turned directly (SR_AIMFACE=0 forces it). */
+        static int ip = -1; if (ip < 0) { const char *e = getenv("SR_AIMFACE"); ip = !(e && e[0] == '0'); }
+        in_place = ip && face_camera();
+        phase = in_place ? AIM_FACE_SAMPLES : AIM_TURN_SAMPLES;
+        fprintf(stderr, "twinstick: aim along the camera (turning Aya %.2f rad first%s)\n", s_yaw_off, in_place ? ", in place" : "");
     }
     prev_l = l;
     if (!l) phase = 0;
     if (phase > 0) {
         phase--;
         *btn &= ~0x0100u;          /* L waits */
-        *lx = 128; *ly = 0;        /* stick forward: face the camera's direction */
+        if (in_place) face_camera();   /* again each sample: the game may rebuild her matrix once more */
+        else { *lx = 128; *ly = 0; }   /* stick forward: face the camera's direction */
     }
     analog_move(*btn, *lx, *ly);
     /* Aim with the right stick: while L reaches the game, the PSP's single analog stick moves
