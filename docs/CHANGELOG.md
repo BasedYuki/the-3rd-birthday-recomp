@@ -3,6 +3,16 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.25 - 2026-12-06
+
+- aya's legs and shoulders don't split apart anymore when she runs at 60fps. some pieces of her
+  body skipped the in-between frame while she moved, so they stayed put while the rest moved and
+  the seams opened. thanks for #22 and #31
+- with free aim off, pressing aim doesn't make aya take a step forward first anymore. she turns
+  in place and aims right where the camera looks, in both camera styles. thanks for #31
+
+no need to press "Prepare game" again this time
+
 ## 0.9.24 - 2026-12-06
 
 - 60fps in widescreen doesn't smear barriers, hair and clothing anymore when you turn the camera
