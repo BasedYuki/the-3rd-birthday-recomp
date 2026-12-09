@@ -666,6 +666,7 @@ static void stats_tick(void) {
     unsigned long now = (unsigned long)(clock() * 1000ull / CLOCKS_PER_SEC);
     if (now - last_ms < 5000) return;
     last_ms = now;
+    { extern void sr_audio_report(void); sr_audio_report(); }   /* sound gaps, if any (#32) */
     fprintf(stderr, "GEGPU stats: submits=%lu tris=%lu spr=%lu lines=%lu rtt=%lu snap=%lu "
             "present[gpu=%lu cpu=%lu] upload=%lu readback=%lu texup=%lu dirty=%lu xferblit=%lu depal=%lu interp=%lu/%lu pipes=%d texs=%d\n",
             s_cnt_submit, s_cnt_tri, s_cnt_spr, s_cnt_line, s_cnt_rtt, s_cnt_snap,

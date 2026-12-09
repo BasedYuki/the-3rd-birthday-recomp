@@ -657,6 +657,12 @@ int gui_dialog(const char *title, const char *const *items, int n, const char *c
 void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
     if (!s_on) return;
     if (stride == 0) stride = 512;
+    {   /* SR_SLOWFRAME=<ms>[,<every>,<ms>]: every game frame costs this much more, and every
+         * <every>th one that much again (a slower CPU in a busy fight, for tests) */
+        static int ms = -1, every = 0, spike = 0; static unsigned n = 0;
+        if (ms < 0) { const char *e = getenv("SR_SLOWFRAME"); ms = 0; if (e) sscanf(e, "%d,%d,%d", &ms, &every, &spike); }
+        if (ms > 0 || spike > 0) Sleep((DWORD)(ms + (every > 0 && ++n % (unsigned)every == 0 ? spike : 0)));
+    }
     s_last_fb = fbaddr; s_last_fmt = fmt; s_last_stride = stride; s_last_ok = 1;
     { extern volatile int g_drawlog_on; if (g_drawlog_on) g_drawlog_on--; }   /* 2: start at this frame, 1: log, 0: done */
 

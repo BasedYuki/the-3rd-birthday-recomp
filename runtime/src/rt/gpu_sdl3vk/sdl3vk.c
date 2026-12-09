@@ -322,11 +322,20 @@ static int key_down(const bool *k, SDL_Scancode sc) {
 static int bind_key_down(const bool *k, int a) {
     return key_down(k, s_bind[a].key[0]) || key_down(k, s_bind[a].key[1]);
 }
+/* Triggers count as pressed past 30% and as released under 15%: with one threshold a trigger
+ * held right at it (a slow pull, a light finger) flickered pressed / released, and every new
+ * L press restarts the aim (camera jolt, lock-on dropped). */
+static int trigger_down(SDL_Gamepad *pad, SDL_GamepadAxis ax, int *held) {
+    const int v = SDL_GetGamepadAxis(pad, ax);
+    *held = *held ? v > 4915 : v > 9830;
+    return *held;
+}
 static int bind_pad_down(SDL_Gamepad *pad, int a) {
+    static int lt_held, rt_held;
     const int b = s_bind[a].pad;
     if (!pad || b == PADB_NONE) return 0;
-    if (b == PADB_LT) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 8192;
-    if (b == PADB_RT) return SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 8192;
+    if (b == PADB_LT) return trigger_down(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, &lt_held);
+    if (b == PADB_RT) return trigger_down(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, &rt_held);
     return SDL_GetGamepadButton(pad, (SDL_GamepadButton)b);
 }
 static int      s_ws_dirty = 0;                      /* widescreen setting changed */

@@ -730,7 +730,7 @@ static void sched_stat_tick(void) {
     fprintf(stderr, " |");
     for (int i = 0; i < s_ntcb; i++) {
         const uint64_t d = s_tcb[i].cpu_us - cpu0[i];
-        if (d >= 1000) fprintf(stderr, " 0x%x:%.0f", s_tcb[i].uid, d / 1000.0);
+        if (d >= 1000) fprintf(stderr, " 0x%x(p%d):%.0f", s_tcb[i].uid, s_tcb[i].priority, d / 1000.0);
         cpu0[i] = s_tcb[i].cpu_us;
     }
     fputc('\n', stderr);
