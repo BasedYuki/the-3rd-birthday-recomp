@@ -3,6 +3,22 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.26 - 2026-12-09
+
+- aya's legs and arms don't turn into stretched slabs anymore when she runs at 60fps. her left
+  and right pieces look the same to the part that matches them between frames, and while
+  running the legs swing past each other, so a thigh sometimes got matched with the other one
+  and the in-between frame drew it halfway towards the other leg. every piece is matched with
+  itself now. thanks for #22 and #31
+- controller triggers (LT / RT) don't flicker anymore when held right around the press point.
+  they press at 30% and let go under 15%, so a light hold on aim doesn't keep restarting it.
+  thanks for #31
+- less sound crackle when the game hitches. it keeps a bit more sound queued once it runs out,
+  and only when it does, so faster pcs don't get any extra delay. run.txt now says when the
+  sound ran out and how fast the game was running then. thanks for #32
+
+no need to press "Prepare game" again this time
+
 ## 0.9.25 - 2026-12-06
 
 - aya's legs and shoulders don't split apart anymore when she runs at 60fps. some pieces of her
