@@ -26,7 +26,8 @@ import time
 
 ROOT = r"K:\The 3rd Birthday project"
 BUILD = os.path.join(ROOT, "build", "ULUS10567")
-SCRATCH = r"C:\Users\LOQ\AppData\Local\Temp\claude\K--The-3rd-Birthday-project\ed4bad6e-8b50-44e2-bff4-ec36a72c8f8a\scratchpad"
+SCRATCH = os.environ.get("SR_TEST_SCRATCH",   # test output (screenshots, logs)
+                         r"C:\Users\LOQ\AppData\Local\Temp\claude\K--The-3rd-Birthday-project\ed4bad6e-8b50-44e2-bff4-ec36a72c8f8a\scratchpad")
 SAVES = {
     # port: plaintext saves; ppsspp: the matching encrypted originals
     "clear": (os.path.join(ROOT, r"build\ext_saves\ch29444\port_save"),

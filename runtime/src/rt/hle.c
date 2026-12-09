@@ -1188,6 +1188,10 @@ static uint32_t h_AudioSetChannelDataLen(CpuState *s) {
 extern int sr_audio_queued(int ch);
 static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, int volr) {
     uint32_t n = ch < 8 ? s_audio_len[ch] : 1024;
+    {   /* run.txt: which thread feeds which channel (once each) */
+        static uint8_t seen[8]; extern uint32_t sched_current_uid(void); extern int sched_current_priority(void);
+        if (ch < 8 && !seen[ch]) { seen[ch] = 1; fprintf(stderr, "audio: ch%u fed by thread 0x%x (priority %d), %u frames a call\n", ch, sched_current_uid(), sched_current_priority(), n); }
+    }
     if (buf && n > 0 && n <= 65536) {
         static int16_t lr[65536 * 2];
         int mono = ch < 8 ? s_audio_fmt[ch] : 0;
@@ -1206,8 +1210,8 @@ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, i
      * lead of just n (512 frames for this game's SAS mixer) let it grab half-written blocks:
      * a third of every block played as silence and the mixer ran at ~70% speed -- and the
      * movie player, which paces itself on audio, played the opening movie at half speed. */
-    extern int sr_audio_block_frames(void);
-    const int lead = (int)n + sr_audio_block_frames();
+    extern int sr_audio_block_frames(void), sr_audio_extra_lead(int ch);
+    const int lead = (int)n + sr_audio_block_frames() + sr_audio_extra_lead((int)ch);   /* + more after gaps (#32) */
     while ((q = sr_audio_queued((int)ch)) > lead)
         sched_delay_current((uint32_t)(q - lead) * 1000000u / 44100u);
     return n;

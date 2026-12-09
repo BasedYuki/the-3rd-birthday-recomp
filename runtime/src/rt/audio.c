@@ -31,14 +31,32 @@ static int16_t  s_blk[NUM_BLOCKS][BLOCK_FRAMES * 2];
 static HANDLE   s_event = NULL, s_thread = NULL;
 static volatile int s_run = 0;
 static int s_inited = 0, s_ok = 0;
+/* Gaps (crackle, #32): a channel whose next buffer comes after the playhead passed its last
+ * one was late, and the device played silence or a half-written block there. That happens
+ * when the PC can't keep up for a moment (a heavy fight on a slower CPU: the game's audio
+ * thread waits behind the frame). Each gap raises that channel's lead by a quarter block, up
+ * to 3 blocks (~70 ms more delay), and a calm half minute takes a quarter back. SR_AUDIOLEAD=0:
+ * fixed lead (the old behaviour). The device running out of blocks altogether (the feeder
+ * thread starved) is counted too. */
+#define LEAD_STEP  (BLOCK_FRAMES / 4)
+#define LEAD_MAX   (BLOCK_FRAMES * 3)
+static int      s_extra[8];               /* extra lead per channel, frames */
+static uint64_t s_calm_at[8];             /* playhead at the last gap or step down */
+static unsigned s_gaps[8], s_dry;         /* since the last report */
 
 static int16_t clamp16(int32_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v; }
 
 static DWORD WINAPI feeder(LPVOID arg) {
     (void)arg;
-    int next = 0;
+    int next = 0, primed = 0;
     while (s_run) {
         WaitForSingleObject(s_event, 100);
+        if (primed) {   /* every block done = the device ran dry before we refilled it */
+            int done = 0;
+            for (int i = 0; i < NUM_BLOCKS; i++) done += (s_hdr[i].dwFlags & WHDR_DONE) != 0;
+            if (done == NUM_BLOCKS) s_dry++;
+        }
+        primed = 1;
         while (s_run) {
             WAVEHDR *h = &s_hdr[next];
             if (!(h->dwFlags & WHDR_DONE)) break;          /* block still queued */
@@ -85,6 +103,8 @@ int sr_audio_init(void) {
     }
     s_run = 1;
     s_thread = CreateThread(NULL, 0, feeder, NULL, 0, NULL);
+    /* it only copies a block every 23 ms, but a busy PC must not make it late */
+    if (s_thread) SetThreadPriority(s_thread, THREAD_PRIORITY_TIME_CRITICAL);
     SetEvent(s_event);
     fprintf(stderr, "audio: waveOut 44100 Hz stereo open\n");
     return s_ok = 1;
@@ -116,9 +136,20 @@ void sr_audio_push(int ch, const int16_t *lr, int nframes, int volL, int volR) {
             }
         }
     }
+    static int adapt = -1;
+    if (adapt < 0) { const char *e = getenv("SR_AUDIOLEAD"); adapt = !(e && e[0] == '0'); }
     EnterCriticalSection(&s_lock);
     uint64_t w = s_chw[ch];
-    if (w < s_play) w = s_play;                            /* channel fell behind: snap to now */
+    if (w < s_play) {                                      /* channel fell behind: snap to now */
+        if (w && s_play - w < 44100 / 4) {                 /* a gap, not a restart after a pause */
+            s_gaps[ch]++;
+            if (adapt && s_extra[ch] < LEAD_MAX) s_extra[ch] += LEAD_STEP;
+            s_calm_at[ch] = s_play;
+        }
+        w = s_play;
+    } else if (s_extra[ch] && s_play - s_calm_at[ch] > 44100u * 30) {
+        s_extra[ch] -= LEAD_STEP; s_calm_at[ch] = s_play;
+    }
     if (w + (uint64_t)nframes > s_play + RING_FRAMES)      /* too far ahead: clamp (drop tail) */
         nframes = (int)(s_play + RING_FRAMES - w);
     for (int i = 0; i < nframes; i++) {
@@ -133,6 +164,28 @@ void sr_audio_push(int ch, const int16_t *lr, int nframes, int volL, int volR) {
 /* The feeder hands waveOut BLOCK_FRAMES at a time, so a channel must stay at least that far
  * ahead of the playhead or the block is taken half-written. */
 int sr_audio_block_frames(void) { return BLOCK_FRAMES; }
+/* How much more this channel keeps queued after gaps (frames, see s_extra). */
+int sr_audio_extra_lead(int ch) { return s_extra[ch & 7]; }
+
+/* run.txt, every 5 s with the scheduler stats: gaps since the last report (nothing when none). */
+void sr_audio_report(void) {
+    if (!s_ok) return;
+    unsigned g = 0; int ex = 0;
+    EnterCriticalSection(&s_lock);
+    for (int c = 0; c < 8; c++) { g += s_gaps[c]; s_gaps[c] = 0; if (s_extra[c] > ex) ex = s_extra[c]; }
+    const unsigned dry = s_dry; s_dry = 0;
+    LeaveCriticalSection(&s_lock);
+    /* the game's speed over the same time: gaps with the game well under 100% are the PC not
+     * keeping up (no buffer fixes that), gaps at full speed are short hitches */
+    extern uint64_t sched_vblank_count(void);
+    static uint64_t vb0; static DWORD t0;
+    const uint64_t vb = sched_vblank_count(); const DWORD t = GetTickCount();
+    const double secs = t0 ? (double)(t - t0) / 1000.0 : 0.0;
+    const int speed = secs > 0.5 ? (int)((double)(vb - vb0) / (secs * 60.0) * 100.0 + 0.5) : 0;
+    vb0 = vb; t0 = t;
+    if (g || dry) fprintf(stderr, "audio: %u gaps, device ran dry %u times (5 s), lead +%d ms, game speed %d%%\n",
+                          g, dry, ex * 1000 / 44100, speed);
+}
 
 /* Frames this channel has queued ahead of the playhead (-1: no host audio). The blocking
  * output calls pace against this, like real hardware, so drift self-corrects instead of

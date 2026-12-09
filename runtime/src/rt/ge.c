@@ -1375,8 +1375,13 @@ static void read_nrm_skinned(uint32_t addr, const VFmt *vf, const float *w, int 
  * space: the pieces one character is split into can share a key and even a first bone, and
  * with the first bone alone a fast move paired a thigh with the other leg's piece (#22, #31:
  * legs, arms and hair stretching at 60 fps). Two pieces with the same bones are interchangeable
- * here (same matrices, same result). SR_SKINPAIR=bone0 / order: the older pairings (tests). */
-typedef struct { uint32_t k[6]; int used, taken, nb; float bp[8][3], bone[96], world[12], view[12], proj[16]; } SkinRec;
+ * here (same matrices, same result). Even all bones can't tell a left piece from the right one
+ * while running: the legs swing past each other and the other side's bones come out nearer
+ * (Aya's thighs drawn as slabs halfway to the other leg, #22). Each piece has its own vertex
+ * data, at the same address every frame, so a partner with the same vertex address wins; the
+ * distance only decides between those (soldiers sharing one model) or when none has it.
+ * SR_SKINPAIR=bone0 / order / bones: the older pairings (tests). */
+typedef struct { uint32_t k[6]; uint32_t va; int used, taken, nb; float bp[8][3], bone[96], world[12], view[12], proj[16]; } SkinRec;
 #define SKIN_HASH 4096
 #define SKIN_FAR 256.0f   /* farther than this in one frame is not the same object (world units) */
 static SkinRec *s_skin[2];
@@ -1389,6 +1394,7 @@ static int s_skin_dbg = 0;
 static unsigned s_skin_hist[6];
 static int s_skin_mode = -1;
 static unsigned s_skin_b0n, s_skin_b0diff;   /* SR_SKINDBG: matches, and those where bone0 alone picks another */
+static unsigned s_skin_fno;                  /* frames since start (SR_SKINDUMP=<first>,<last>: every skinned draw) */
 /* SR_SKINDBG spike check: how far each vertex of a matched skinned draw moves on screen between
  * the two frames (|dx|+|dy| in NDC). A vertex moving far more than the rest of its draw is a
  * spike in the in-between frame (wrong previous bones). */
@@ -1434,15 +1440,16 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
         if (!cur[i].used) { slot = &cur[i]; break; }
         k[5]++;
     }
-    memcpy(slot->k, k, sizeof(k)); slot->used = 1; s_skin_n++;
+    memcpy(slot->k, k, sizeof(k)); slot->used = 1; s_skin_n++; slot->va = ge.vaddr;
     memcpy(slot->bone, ge.bone, sizeof(slot->bone)); memcpy(slot->world, ge.world, sizeof(slot->world));
     memcpy(slot->view, ge.view, sizeof(slot->view)); memcpy(slot->proj, ge.proj, sizeof(slot->proj));
     slot->nb = vf->w_n < 1 ? 1 : vf->w_n > 8 ? 8 : vf->w_n;
     for (int j = 0; j < slot->nb; j++)
         mat43_mul(ge.world, ge.bone[12*j + 9], ge.bone[12*j + 10], ge.bone[12*j + 11], &slot->bp[j][0], &slot->bp[j][1], &slot->bp[j][2]);
-    if (s_skin_mode < 0) { const char *e = getenv("SR_SKINPAIR"); s_skin_mode = !e ? 0 : !strcmp(e, "bone0") ? 1 : !strcmp(e, "order") ? 2 : 0; }
+    if (s_skin_mode < 0) { const char *e = getenv("SR_SKINPAIR"); s_skin_mode = !e ? 0 : !strcmp(e, "bone0") ? 1 : !strcmp(e, "order") ? 2 : !strcmp(e, "bones") ? 3 : 0; }
     SkinRec *prev = s_skin[s_skin_cur ^ 1], *best = NULL, *best0 = NULL;
     float bd = 0.0f, bd0 = 0.0f;
+    int bsame = 0;   /* best has this draw's vertex address */
     for (k[5] = 0;; k[5]++) {   /* every occurrence of this key last frame; take the nearest free one */
         uint32_t i = skin_hash(k) & (SKIN_HASH - 1);
         while (prev[i].used && memcmp(prev[i].k, k, sizeof(k))) i = (i + 1) & (SKIN_HASH - 1);
@@ -1456,7 +1463,8 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
             dd += dx*dx + dy*dy + dz*dz;
         }
         dd /= (float)nb;
-        if (dd < SKIN_FAR * SKIN_FAR && (!best || dd < bd)) { best = &prev[i]; bd = dd; }
+        const int same = s_skin_mode == 0 && prev[i].va == slot->va;
+        if (dd < SKIN_FAR * SKIN_FAR && (!best || same > bsame || (same == bsame && dd < bd))) { best = &prev[i]; bd = dd; bsame = same; }
         if (s_skin_dbg) {   /* what bone0 alone would pick */
             const float dx = prev[i].bp[0][0] - slot->bp[0][0], dy = prev[i].bp[0][1] - slot->bp[0][1], dz = prev[i].bp[0][2] - slot->bp[0][2];
             const float d0 = dx*dx + dy*dy + dz*dz;
@@ -1465,6 +1473,17 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
     }
     if (s_skin_dbg && best) { s_skin_b0n++; if (best0 != best) s_skin_b0diff++; }
     if (best) best->taken = 1;
+    {   /* SR_SKINDUMP=<first>,<last>: every skinned draw of those frames and its pick */
+        static int dm = -1; static unsigned d0, d1;
+        if (dm < 0) { const char *e = getenv("SR_SKINDUMP"); dm = e && sscanf(e, "%u,%u", &d0, &d1) == 2; }
+        if (dm && s_skin_fno >= d0 && s_skin_fno <= d1)
+            fprintf(stderr, "SKINDUMP f%u key %x/%u/%u/%x occ %u nb %d world %.1f %.1f %.1f model b0 %.1f %.1f %.1f -> %s%d dist %.1f cam %.3f %.3f %.1f %.1f %.1f pcam %.3f %.3f %.1f %.1f %.1f va %08x pva %08x\n",
+                    s_skin_fno, slot->k[0], slot->k[1], slot->k[2], slot->k[3], slot->k[5], slot->nb,
+                    ge.world[9], ge.world[10], ge.world[11], ge.bone[9], ge.bone[10], ge.bone[11],
+                    best ? "occ " : "none", best ? (int)best->k[5] : -1, best ? sqrtf(bd) : -1.0f,
+                    ge.proj[0], ge.proj[5], ge.view[9], ge.view[10], ge.view[11],
+                    best ? best->proj[0] : 0.0f, best ? best->proj[5] : 0.0f, best ? best->view[9] : 0.0f, best ? best->view[10] : 0.0f, best ? best->view[11] : 0.0f, slot->va, best ? best->va : 0u);
+    }
     if (s_skin_dbg) { memcpy(s_spk_k, slot->k, sizeof(s_spk_k)); s_spk_ws = s_draw_ws;
         s_spk_p[0] = best ? best->proj[0] : 0.0f; s_spk_p[1] = ge.proj[0];
         s_spk_p[2] = best ? best->world[9] : 0.0f; s_spk_p[3] = ge.world[9]; }
@@ -1503,6 +1522,11 @@ void ge_interp_frame(void) {
         fprintf(stderr, "skin: spikes in %u of %u matched draws (worst %.3f)\n", s_spk_bad, s_spk_draws, s_spk_worst);
         s_spk_bad = s_spk_draws = 0; s_spk_worst = 0.0f; }
     if (dbg) { spk_eval(); s_spk_frame++; }
+    s_skin_fno++;
+    {   /* SR_SKINDUMP: frame number -> vblank (to find a frame among test screenshots) */
+        static int dump = -1; if (dump < 0) dump = getenv("SR_SKINDUMP") != NULL;
+        if (dump) { extern uint64_t sched_vblank_count(void); fprintf(stderr, "SKINFRAME f%u vb %llu\n", s_skin_fno, (unsigned long long)sched_vblank_count()); }
+    }
     s_skin_cur ^= 1;
     memset(s_skin[s_skin_cur], 0, SKIN_HASH * sizeof(SkinRec));
     s_skin_n = 0;
