@@ -3,6 +3,15 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.27 - 2026-12-15
+
+- no more camera flash when you aim while walking in modern or centred. the game switches to
+  its aim camera one frame before aiming fully starts, and the port took that as a scene cut
+  and rebuilt its camera around the aim target, so for a moment you saw the street from in
+  front of aya. it hands over to the aim camera right away now. thanks for #22 and #31
+
+no need to press "Prepare game" again this time
+
 ## 0.9.26 - 2026-12-09
 
 - aya's legs and arms don't turn into stretched slabs anymore when she runs at 60fps. her left
