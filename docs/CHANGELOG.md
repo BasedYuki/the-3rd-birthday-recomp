@@ -3,6 +3,17 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.28 - 2026-12-15
+
+- the launcher can update itself now. when a new version is out it shows an "Update now"
+  button next to the releases page. it downloads the new version, puts it in the game folder
+  and restarts. saves, settings and mods stay as they are, and if the game is still open it
+  tells you to close it first instead of updating half way. if a new version ever needs
+  "Prepare game" again, the launcher says so after updating
+- this one still has to be downloaded by hand one last time, after that it's the button
+
+no need to press "Prepare game" again this time
+
 ## 0.9.27 - 2026-12-15
 
 - no more camera flash when you aim while walking in modern or centred. the game switches to
