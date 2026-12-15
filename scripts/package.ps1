@@ -58,6 +58,10 @@ Nothing from the game is included here.
 The launcher also has the settings, your saves (backup, restore, Unlock all extras) and the
 mods. Its background art is read from your disc image.
 
+Updates: when a new version is out, the launcher shows "Update now". It downloads the new
+version from GitHub and puts it in this folder; saves, settings and mods stay as they are.
+(Or download the new zip yourself and extract it over this folder.)
+
 Esc in the game opens the settings (controls, camera, resolution, 60 fps, aspect ratio...).
 Saves: memstick\PSP\SAVEDATA (backups in memstick\BACKUP). Settings: *.cfg. Logs: run.err.
 Mods: mods\README.md. Changes: CHANGELOG.md.
