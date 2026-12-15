@@ -3,6 +3,15 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.29 - 2026-12-15
+
+- camera speed is split in two in the esc menu: "camera speed left/right" and "camera speed
+  up/down", so you can make the right stick turn faster sideways without the up/down getting
+  twitchy. your current speed is used for both until you change them. thanks #31
+- first update you can get with the launcher's "Update now" button
+
+no need to press "Prepare game" again this time
+
 ## 0.9.28 - 2026-12-15
 
 - the launcher can update itself now. when a new version is out it shows an "Update now"
