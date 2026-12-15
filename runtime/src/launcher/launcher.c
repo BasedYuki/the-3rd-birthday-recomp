@@ -143,6 +143,9 @@ static long long ver_num(const char *v) {
 static HWND s_win, s_status;
 #define WM_APP_UPDATE (WM_APP + 1)
 #define WM_APP_PREP   (WM_APP + 2)     /* wparam: percent (or -1 failed, 101 done) */
+static HINTERNET http_get(HINTERNET ses, const char *url, HINTERNET *con, const wchar_t *accept);   /* updater.h */
+static void upd_note_asset(const char *body);
+static char s_upd_err[600];                     /* updater.h: why the update (or the check) failed */
 static DWORD WINAPI update_thread(void *arg) {
     (void)arg;
     HINTERNET ses = WinHttpOpen(L"ThirdBirthdayPC-Launcher/" SR_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
@@ -150,14 +153,11 @@ static DWORD WINAPI update_thread(void *arg) {
     int found = 0;
     if (ses) {
         WinHttpSetTimeouts(ses, 5000, 5000, 5000, 8000);
-        HINTERNET con = WinHttpConnect(ses, L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0);
-        HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", L"/repos/" REPO_W L"/releases/latest", NULL,
-                                                 WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE) : NULL;
-        if (req && WinHttpSendRequest(req, L"Accept: application/vnd.github+json\r\n", (DWORD)-1L,
-                                      WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, NULL)) {
-            DWORD status = 0, sz = sizeof(status);
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, NULL, &status, &sz, NULL);
-            if (status == 200) {
+        const char *api = getenv("SR_UPDATE_API");   /* tests: a local server */
+        char url[300]; snprintf(url, sizeof(url), "%s/repos/" REPO "/releases/latest", api && *api ? api : "https://api.github.com");
+        HINTERNET con = NULL, req = http_get(ses, url, &con, L"Accept: application/vnd.github+json\r\n");
+        if (req) {
+            {
                 static char body[65536]; DWORD got = 0, n = 0;
                 while (got < sizeof(body) - 1 && WinHttpReadData(req, body + got, (DWORD)(sizeof(body) - 1 - got), &n) && n) got += n;
                 body[got] = 0;
@@ -167,11 +167,11 @@ static DWORD WINAPI update_thread(void *arg) {
                     int i = 0; char tag[32];
                     while (t[i] && t[i] != '"' && i < 31) { tag[i] = t[i]; i++; }
                     tag[i] = 0;
-                    if (ver_num(tag) > ver_num(SR_VERSION)) { snprintf(s_latest, sizeof(s_latest), "%s", tag); found = 1; }
+                    if (ver_num(tag) > ver_num(SR_VERSION)) { snprintf(s_latest, sizeof(s_latest), "%s", tag); found = 1; upd_note_asset(body); }
                     else found = -1;
                 }
-            } else if (status == 404) found = -1;   /* no release published yet */
-        }
+            }
+        } else if (strstr(s_upd_err, "HTTP 404")) found = -1;   /* no release published yet */
         if (req) WinHttpCloseHandle(req);
         if (con) WinHttpCloseHandle(con);
         WinHttpCloseHandle(ses);
@@ -234,7 +234,7 @@ enum {
     ID_MOUSE, ID_MOUSESENS, ID_MOUSEINV, ID_KBDSMOOTH,
     ID_SAVES, ID_SAVE_OPEN, ID_SAVE_BACKUP, ID_SAVE_RESTORE,
     ID_TEXPACKS, ID_TEXDUMP, ID_PATCHES, ID_PATCH_TOGGLE, ID_MODS_OPEN,
-    ID_RELEASES, ID_UNLOCK, ID_PROGRESS, ID_MOUSEBTN, ID_CTLDLG, ID_CAMSTYLE,
+    ID_RELEASES, ID_UNLOCK, ID_PROGRESS, ID_MOUSEBTN, ID_CTLDLG, ID_CAMSTYLE, ID_UPDATE,
 };
 static HFONT s_font, s_bold;
 static int  s_preparing;
@@ -349,6 +349,7 @@ static void build_ui(void) {
     SendMessageA(pb, PBM_SETBARCOLOR, 0, RGB(200, 20, 30)); SendMessageA(pb, PBM_SETBKCOLOR, 0, RGB(30, 10, 12));
     ShowWindow(pb, SW_HIDE);
     mk("BUTTON", "Releases page", BS_PUSHBUTTON, W - 280, 16, 120, 30, ID_RELEASES);
+    ShowWindow(mk("BUTTON", "Update now", BS_PUSHBUTTON | WS_TABSTOP, W - 410, 16, 120, 30, ID_UPDATE), SW_HIDE);
     HWND play = mk("BUTTON", "Play", BS_DEFPUSHBUTTON | WS_TABSTOP, W - 150, 10, 150, 48, ID_PLAY);
     SendMessageA(play, WM_SETFONT, (WPARAM)s_bold, TRUE);
 
@@ -631,12 +632,14 @@ static void play(void) {
 }
 
 #include "controls_dlg.h"
+#include "updater.h"
 
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
     case WM_COMMAND:
         switch (LOWORD(wp)) {
         case ID_PLAY: play(); return 0;
+        case ID_UPDATE: update_start(1); return 0;
         case ID_ISO_BROWSE: {
             char file[MAX_PATH] = "";
             OPENFILENAMEA of = { sizeof(of) };
@@ -688,10 +691,21 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_APP_UPDATE:
         if (s_preparing) return 0;
-        if ((int)wp == 1) {
+        if ((int)wp == 1 && s_dl_url[0]) {          /* the button next to the status, which gets narrower */
+            char t[128]; snprintf(t, sizeof(t), "Update available: %s  (you have v%s)", s_latest, SR_VERSION);
+            SetWindowTextA(s_status, t);
+            SetWindowPos(s_status, NULL, 0, 0, S(320), S(20), SWP_NOMOVE | SWP_NOZORDER);
+            ShowWindow(GetDlgItem(w, ID_UPDATE), SW_SHOW);
+            theme_refresh();
+            if (getenv("SR_UPDATE_AUTO")) update_start(0);
+        } else if ((int)wp == 1) {
             char t[128]; snprintf(t, sizeof(t), "Update available: %s  (you have v%s) - see the Releases page", s_latest, SR_VERSION);
             SetWindowTextA(s_status, t);
-        } else SetWindowTextA(s_status, (int)wp == -1 ? "You have the latest version." : "Could not check for updates (offline?).");
+        } else if (!s_updated_from[0] || (int)wp != -1)
+            SetWindowTextA(s_status, (int)wp == -1 ? "You have the latest version." : "Could not check for updates (offline?).");
+        return 0;
+    case WM_APP_UPD:
+        update_progress((int)wp);
         return 0;
     case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: {
         HDC dc = (HDC)wp; HWND c = (HWND)lp;
@@ -719,10 +733,15 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         break;
     case WM_DRAWITEM: {
         const DRAWITEMSTRUCT *d = (const DRAWITEMSTRUCT *)lp;
-        if (d->CtlType == ODT_BUTTON) { theme_draw_button(d, d->CtlID == ID_PLAY ? s_bold : s_font, d->CtlID == ID_PLAY); return TRUE; }
+        if (d->CtlType == ODT_BUTTON) { theme_draw_button(d, d->CtlID == ID_PLAY ? s_bold : s_font, d->CtlID == ID_PLAY || d->CtlID == ID_UPDATE); return TRUE; }
         break;
     }
     case WM_CLOSE:
+        if (s_updating == 2) { MessageBoxA(w, "The update is being installed, it takes a few seconds.", "Update", MB_ICONINFORMATION); return 0; }
+        if (s_updating == 1) {
+            if (MessageBoxA(w, "The update is still downloading. Stop it and close?", "Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+            InterlockedExchange(&s_upd_cancel, 1);
+        }
         if (s_preparing && MessageBoxA(w, "The game is still being prepared. Stop and close?", "The 3rd Birthday",
                                        MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         save_settings(); DestroyWindow(w); return 0;
@@ -736,6 +755,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, sizeof(exe));
     char *sl = strrchr(exe, '\\'); if (sl) *sl = 0;
     SetCurrentDirectoryA(exe);                 /* settings, saves and mods live next to the game */
+    update_after_start(cmdline);               /* an update just made: clean up after it */
     CoInitialize(NULL);
     { INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_PROGRESS_CLASS }; InitCommonControlsEx(&ic); }
     NONCLIENTMETRICSA ncm = { sizeof(ncm) };
@@ -756,6 +776,11 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
                           CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
     iso_find();
     build_ui();
+    if (s_updated_from[0]) {
+        char t[160];
+        snprintf(t, sizeof(t), game_ready() ? "Updated from v%s to v%s." : "Updated from v%s to v%s. Press Prepare game once.", s_updated_from, SR_VERSION);
+        SetWindowTextA(s_status, t);
+    }
     if (getenv("SR_OFFSCREEN")) SetWindowPos(s_win, NULL, -4000, 200, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(s_win, getenv("SR_OFFSCREEN") ? SW_SHOWNOACTIVATE : show);
     if (cfg_int("graphics.cfg", "update_check", 1)) { HANDLE t = CreateThread(NULL, 0, update_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
