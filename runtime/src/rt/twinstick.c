@@ -460,6 +460,12 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
         else { *lx = 128; *ly = 0; }   /* stick forward: face the camera's direction */
     }
     analog_move(*btn, *lx, *ly);
+    {   /* SR_MOVELOG: the stick the game gets, Aya's heading and position, every pad sample */
+        static int ml = -1; if (ml < 0) ml = getenv("SR_MOVELOG") ? 1 : 0;
+        if (ml && aya_live())
+            fprintf(stderr, "movelog: tick %u stick %d %d btn %04x head %.3f pos %.1f %.1f look %.3f\n", s_ticks, *lx, *ly, *btn & 0xFFFFu,
+                    atan2f(rdf(s_aya + 0x40), rdf(s_aya + 0x48)), rdf(s_aya + 0x50), rdf(s_aya + 0x58), s_view_look);
+    }
     /* Aim with the right stick: while L reaches the game, the PSP's single analog stick moves
      * the aim with the weapons whose aim the game moves itself (sniper scope, grenade / egg
      * launcher; with the others it strafes). Without free aim, or when free aim found that the
@@ -513,6 +519,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
          * to our view for an aim that never starts (issue #26: she snapped to the camera's way). */
         if ((*btn & 0x0100u) && !s_aiming) {          /* pressed; known no-aim place: at once */
             s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0;
+            { extern void ge_skin_watch(int); ge_skin_watch(20); }
             if (s_noaim_area) s_aim_pending = 0;
             s_press_face_ok = aya_live();
             if (s_press_face_ok) {
@@ -532,7 +539,11 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
             static int n = 0;
             if (n++ < 40) fprintf(stderr, "twinstick: L where Aya can't aim: the game's camera behind her\n");
         }
-        s_btn_special = ((*btn & 0x0100u) && (aim_pose || s_l_noaim)) || tri_n >= 8;
+        /* The aim flag comes one read before the pose, and that read the game's camera already
+         * jumps its target far ahead (its aim camera): taken as a cut, our view was rebuilt around
+         * that target with the eye in front of Aya, and the aim view eased in from there, a third
+         * of a second without her on screen (#22's clip, #31's "dive camera" flash, walking). */
+        s_btn_special = ((*btn & 0x0100u) && (aim_pose || aim_flag() || s_l_noaim)) || tri_n >= 8;
         static int al = -1; if (al < 0) al = getenv("SR_AIMLOG") ? 1 : 0;
         if (al && (*btn & 0x0100u) && ((s_ticks % 10) == 0 || s_ticks - s_l_tick < 12))
             fprintf(stderr, "aimlog: tick %u (+%u) pose age %u aya age %u flag %x/%.1f special %d moving %d aim_stick %d\n", s_ticks,
@@ -971,6 +982,8 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 if (dx * dx + dz * dz > 1.0f) { s_view_look = atan2f(dx, dz); s_view_look_ok = 1; }
             } else {
                 const uint32_t src = s->r[5];       /* the special camera's view, for the ease back */
+                if (getenv("SR_VIEWLOG")) fprintf(stderr, "viewlog: game's special view eye %.0f %.0f %.0f tgt %.0f %.0f %.0f\n",
+                    rdf(src + 0x10), rdf(src + 0x14), rdf(src + 0x18), rdf(src + 0x20), rdf(src + 0x24), rdf(src + 0x28));
                 if (s_in_on) ease_view(src, s_in_eye, s_in_tgt, s_in_t0, &s_in_on);
                 for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
                 s_sp_ok = 1;
@@ -980,8 +993,11 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             static int vl = -1; if (vl < 0) vl = getenv("SR_VIEWLOG") ? 1 : 0;   /* the view shown, every frame */
             if (vl) {
                 const uint32_t v = s->r[5];
-                fprintf(stderr, "viewlog: tick %u yaw %.3f %s\n", s_ticks,
-                        atan2f(rdf(v + 0x20) - rdf(v + 0x10), rdf(v + 0x28) - rdf(v + 0x18)), s_suspended ? "special" : "follow");
+                fprintf(stderr, "viewlog: tick %u yaw %.3f %s eye %.0f %.0f %.0f tgt %.0f %.0f %.0f aya %.0f %.0f %.0f lock %08x src %08x\n", s_ticks,
+                        atan2f(rdf(v + 0x20) - rdf(v + 0x10), rdf(v + 0x28) - rdf(v + 0x18)), s_suspended ? "special" : "follow",
+                        rdf(v + 0x10), rdf(v + 0x14), rdf(v + 0x18), rdf(v + 0x20), rdf(v + 0x24), rdf(v + 0x28),
+                        s_aya ? rdf(s_aya + 0x50) : 0.0f, s_aya ? rdf(s_aya + 0x54) : 0.0f, s_aya ? rdf(s_aya + 0x58) : 0.0f,
+                        aya_live() ? MEM_R32(s_aya + 0x434u) : 0u, v);
             }
         }
         break;

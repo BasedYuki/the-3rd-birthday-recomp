@@ -1387,6 +1387,13 @@ typedef struct { uint32_t k[6]; uint32_t va; int used, taken, nb; float bp[8][3]
 static SkinRec *s_skin[2];
 int g_ge_interp_on = 0;   /* gui.c: frame interpolation is on (else no tracking cost) */
 static int s_skin_cur = 0, s_skin_n = 0;
+/* SR_SKINSTAT: one line a frame: skinned draws, how many found last frame's, vertices, the
+ * largest screen move (NDC) and the smallest previous w */
+static int s_skst_on = -1; static unsigned s_skst_d, s_skst_p, s_skst_v; static float s_skst_maxj, s_skst_minpw = 1e30f;
+static int s_skwin = 0;
+static int skin_bad_bones(int nb) { int n = 0; for (int i = 0; i < 12 * nb; i++) if (!isfinite(ge.bone[i]) || fabsf(ge.bone[i]) > 1e5f) n++; return n; }
+void ge_skin_watch(int frames) { static int on = -1; if (on < 0) on = getenv("SR_SKINWIN") ? 1 : 0; if (on) s_skwin = frames; }
+extern uint64_t sched_vblank_count(void);
 static const SkinRec *s_skin_prev = NULL;   /* the current draw's previous-frame matrices */
 static unsigned s_skin_swaps = 0;   /* pairings that differ from draw order (SR_SKINDBG) */
 static float s_skin_far, s_skin_near;
@@ -1473,16 +1480,25 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
     }
     if (s_skin_dbg && best) { s_skin_b0n++; if (best0 != best) s_skin_b0diff++; }
     if (best) best->taken = 1;
+    if (s_skwin > 0)   /* SR_SKINWIN: full state of each skinned draw after a special camera starts */
+        fprintf(stderr, "SKINWIN f%u vb %llu key %x/%u/%u/%x occ %u va %08x world %.0f %.0f %.0f vt %06x amb %06x/%02x mat %06x/%02x/%d lit %d at %d/%06x z %d/%d zf %x st %d mask %06x/%02x tex %08x fb %08x bl %d/%06x clipz %x fog %d cull %d/%d z %u-%u b0 %.2f %.2f %.2f t %.1f %.1f %.1f w0 %.2f %.2f %.2f nb %d bad %d vw %.1f %.1f %.1f\n",
+                s_skin_fno, (unsigned long long)sched_vblank_count(), slot->k[0], slot->k[1], slot->k[2], slot->k[3], slot->k[5], slot->va,
+                ge.world[9], ge.world[10], ge.world[11], ge.vtype, ge.amb_color & 0xFFFFFF, ge.amb_alpha & 0xFF, ge.material & 0xFFFFFF, ge.material_alpha & 0xFF,
+                ge.mat_update, ge.lighting_enable, ge.atest_enable, ge.atest & 0xFFFFFF, ge.ztest_enable, !ge.zwrite_disable, ge.ztest, ge.stencil_enable,
+                ge.mask_rgb & 0xFFFFFF, ge.mask_alpha & 0xFF, ge.tex_addr, ge.fbp, ge.blend_enable, ge.blend_mode, ge.depth_clip, ge.fog_enable, ge.cull_enable, ge.cull, ge.minz, ge.maxz, ge.bone[0], ge.bone[1], ge.bone[2], ge.bone[9], ge.bone[10], ge.bone[11], ge.world[0], ge.world[1], ge.world[2], slot->nb, skin_bad_bones(slot->nb), ge.view[9], ge.view[10], ge.view[11]);
+    if (s_skst_on < 0) s_skst_on = getenv("SR_SKINSTAT") ? 1 : 0;
+    if (s_skst_on) { s_skst_d++; if (best) s_skst_p++; }
     {   /* SR_SKINDUMP=<first>,<last>: every skinned draw of those frames and its pick */
         static int dm = -1; static unsigned d0, d1;
         if (dm < 0) { const char *e = getenv("SR_SKINDUMP"); dm = e && sscanf(e, "%u,%u", &d0, &d1) == 2; }
         if (dm && s_skin_fno >= d0 && s_skin_fno <= d1)
-            fprintf(stderr, "SKINDUMP f%u key %x/%u/%u/%x occ %u nb %d world %.1f %.1f %.1f model b0 %.1f %.1f %.1f -> %s%d dist %.1f cam %.3f %.3f %.1f %.1f %.1f pcam %.3f %.3f %.1f %.1f %.1f va %08x pva %08x\n",
+            fprintf(stderr, "SKINDUMP f%u key %x/%u/%u/%x occ %u nb %d world %.1f %.1f %.1f model b0 %.1f %.1f %.1f -> %s%d dist %.1f cam %.3f %.3f %.1f %.1f %.1f pcam %.3f %.3f %.1f %.1f %.1f va %08x pva %08x fb %08x blend %d %06x mat %02x amask %02x z %d/%d fix %06x/%06x\n",
                     s_skin_fno, slot->k[0], slot->k[1], slot->k[2], slot->k[3], slot->k[5], slot->nb,
                     ge.world[9], ge.world[10], ge.world[11], ge.bone[9], ge.bone[10], ge.bone[11],
                     best ? "occ " : "none", best ? (int)best->k[5] : -1, best ? sqrtf(bd) : -1.0f,
                     ge.proj[0], ge.proj[5], ge.view[9], ge.view[10], ge.view[11],
-                    best ? best->proj[0] : 0.0f, best ? best->proj[5] : 0.0f, best ? best->view[9] : 0.0f, best ? best->view[10] : 0.0f, best ? best->view[11] : 0.0f, slot->va, best ? best->va : 0u);
+                    best ? best->proj[0] : 0.0f, best ? best->proj[5] : 0.0f, best ? best->view[9] : 0.0f, best ? best->view[10] : 0.0f, best ? best->view[11] : 0.0f, slot->va, best ? best->va : 0u, ge.fbp, ge.blend_enable, ge.blend_mode, ge.material_alpha, ge.mask_alpha & 0xFF,
+                    ge.ztest_enable, !ge.zwrite_disable, ge.blend_fixa & 0xFFFFFF, ge.blend_fixb & 0xFFFFFF);
     }
     if (s_skin_dbg) { memcpy(s_spk_k, slot->k, sizeof(s_spk_k)); s_spk_ws = s_draw_ws;
         s_spk_p[0] = best ? best->proj[0] : 0.0f; s_spk_p[1] = ge.proj[0];
@@ -1523,9 +1539,16 @@ void ge_interp_frame(void) {
         s_spk_bad = s_spk_draws = 0; s_spk_worst = 0.0f; }
     if (dbg) { spk_eval(); s_spk_frame++; }
     s_skin_fno++;
+    if (s_skwin > 0) s_skwin--;
+    if (s_skst_on > 0) {
+        extern uint64_t sched_vblank_count(void);
+        fprintf(stderr, "SKINSTAT f%u vb %llu draws %u paired %u verts %u maxjump %.3f minpw %.2f\n", s_skin_fno, (unsigned long long)sched_vblank_count(),
+                s_skst_d, s_skst_p, s_skst_v, s_skst_maxj, s_skst_minpw);
+        s_skst_d = s_skst_p = s_skst_v = 0; s_skst_maxj = 0.0f; s_skst_minpw = 1e30f;
+    }
     {   /* SR_SKINDUMP: frame number -> vblank (to find a frame among test screenshots) */
         static int dump = -1; if (dump < 0) dump = getenv("SR_SKINDUMP") != NULL;
-        if (dump) { extern uint64_t sched_vblank_count(void); fprintf(stderr, "SKINFRAME f%u vb %llu\n", s_skin_fno, (unsigned long long)sched_vblank_count()); }
+        if (dump) { extern uint64_t sched_vblank_count(void); fprintf(stderr, "SKINFRAME f%u vb %llu ge %u\n", s_skin_fno, (unsigned long long)sched_vblank_count(), (unsigned)s_ge_frame); }
     }
     s_skin_cur ^= 1;
     memset(s_skin[s_skin_cur], 0, SKIN_HASH * sizeof(SkinRec));
@@ -1609,6 +1632,11 @@ static void transform_vtx_clip(uint32_t addr, const VFmt *vf, CVtx *o) {
         mat44_mul(s_skin_prev->proj, vx, vy, vz, &o->pcx, &o->pcy, &o->pcz, &o->pcw);
         o->pcx *= s_draw_ws;
         if (o->pcw == 0.0f) o->pcw = 1e-9f;
+        if (s_skst_on > 0 && o->cw > 0.0f) {   /* SR_SKINSTAT */
+            s_skst_v++;
+            if (o->pcw < s_skst_minpw) s_skst_minpw = o->pcw;
+            if (o->pcw > 0.0f) { const float j = fabsf(o->cx / o->cw - o->pcx / o->pcw) + fabsf(o->cy / o->cw - o->pcy / o->pcw); if (j > s_skst_maxj) s_skst_maxj = j; }
+        }
         if (s_skin_dbg && o->cw > 0.0f && o->pcw > 0.0f && s_spk_n < SPK_MAX)   /* spike check */
             s_spk[s_spk_n++] = fabsf(o->cx / o->cw - o->pcx / o->pcw) + fabsf(o->cy / o->cw - o->pcy / o->pcw);
     }
