@@ -48,6 +48,7 @@
  * make every player prepare the game again). */
 #ifndef SR_TS_ANALOG_MOVE
 #define SR_TS_ANALOG_MOVE (SR_TS_FREE_AIM + 1)
+#define SR_TS_SENSITIVITY_Y (SR_TS_FREE_AIM + 2)   /* up/down camera speed (#31) */
 #endif
 
 float g_script_rx = 0.0f, g_script_ry = 0.0f;   /* SR_PADSCRIPT right-stick override */
@@ -98,6 +99,7 @@ static int s_style = 0;                              /* 0 classic orbit, 1 moder
 static int s_abs_valid = 0;                          /* modern: direction taken from the game yet */
 static float s_abs_yaw = 0.0f, s_abs_elev = 0.0f;    /* modern: where the camera looks from */
 static float s_speed = 1.0f;
+static float s_speed_y = -1.0f;                     /* up/down (right stick, aim pitch); -1: as s_speed (older cfg) */
 static int s_inv_x = 0, s_inv_y = 0;
 static int s_recenter = 1;
 static float s_recenter_delay = 0.8f, s_recenter_delay_still = 2.0f;
@@ -149,8 +151,8 @@ static struct { uint32_t base; float eye[3]; } s_last[MAX_CAMS];
 static void cfg_save(void) {
     FILE *f = fopen(CFG_FILE, "w");
     if (!f) return;
-    fprintf(f, "sensitivity=%.2f\ninvert_x=%d\ninvert_y=%d\nrecenter=%d\nrecenter_delay=%.2f\nrecenter_delay_still=%.2f\nstyle=%d\nfree_aim=%d\nanalog_move=%d\n",
-            s_speed, s_inv_x, s_inv_y, s_recenter, s_recenter_delay, s_recenter_delay_still, s_style, s_free_aim, s_analog_move);
+    fprintf(f, "sensitivity=%.2f\nsensitivity_y=%.2f\ninvert_x=%d\ninvert_y=%d\nrecenter=%d\nrecenter_delay=%.2f\nrecenter_delay_still=%.2f\nstyle=%d\nfree_aim=%d\nanalog_move=%d\n",
+            s_speed, s_speed_y, s_inv_x, s_inv_y, s_recenter, s_recenter_delay, s_recenter_delay_still, s_style, s_free_aim, s_analog_move);
     fclose(f);
 }
 
@@ -163,7 +165,8 @@ static void init_once(void) {
         char line[128];
         while (fgets(line, sizeof(line), f)) {
             float v;
-            if (sscanf(line, "sensitivity=%f", &v) == 1) s_speed = v;
+            if (sscanf(line, "sensitivity_y=%f", &v) == 1) s_speed_y = v;
+            else if (sscanf(line, "sensitivity=%f", &v) == 1) s_speed = v;
             else if (sscanf(line, "invert_x=%f", &v) == 1) s_inv_x = v != 0.0f;
             else if (sscanf(line, "invert_y=%f", &v) == 1) s_inv_y = v != 0.0f;
             else if (sscanf(line, "recenter_delay_still=%f", &v) == 1) s_recenter_delay_still = v;
@@ -174,8 +177,10 @@ static void init_once(void) {
             else if (sscanf(line, "analog_move=%f", &v) == 1) s_analog_move = v != 0.0f;
         }
         fclose(f);
+        if (s_speed_y < 0.0f) s_speed_y = s_speed;   /* older file: up/down as fast as before */
         cfg_save();                                  /* add keys missing from older files */
     } else {
+        s_speed_y = s_speed;
         cfg_save();                                  /* write the defaults so they can be edited */
     }
     { const char *st = getenv("SR_CAMSTYLE"); if (st) { s_style = atoi(st); if (s_style < 0 || s_style > 2) s_style = 1; } }   /* tests */
@@ -185,6 +190,10 @@ static void init_once(void) {
     if (sp) s_speed = (float)atof(sp);
     if (!(s_speed >= SENS_MIN)) s_speed = SENS_MIN;
     if (s_speed > SENS_MAX) s_speed = SENS_MAX;
+    { const char *sy = getenv("SR_TWINSTICK_SPEED_Y"); if (sy) s_speed_y = (float)atof(sy); }   /* tests */
+    if (s_speed_y < 0.0f) s_speed_y = s_speed;
+    if (!(s_speed_y >= SENS_MIN)) s_speed_y = SENS_MIN;
+    if (s_speed_y > SENS_MAX) s_speed_y = SENS_MAX;
 }
 
 /* Settings for the in-game menu (gui.c). Changes are saved to twinstick.cfg at once. */
@@ -192,6 +201,7 @@ float sr_twinstick_setting(int id) {
     init_once();
     switch (id) {
     case SR_TS_SENSITIVITY: return s_speed;
+    case SR_TS_SENSITIVITY_Y: return s_speed_y;
     case SR_TS_INVERT_X:    return (float)s_inv_x;
     case SR_TS_INVERT_Y:    return (float)s_inv_y;
     case SR_TS_RECENTER:    return (float)s_recenter;
@@ -207,6 +217,7 @@ void sr_twinstick_set(int id, float v) {
     init_once();
     switch (id) {
     case SR_TS_SENSITIVITY: s_speed = v < SENS_MIN ? SENS_MIN : v > SENS_MAX ? SENS_MAX : v; break;
+    case SR_TS_SENSITIVITY_Y: s_speed_y = v < SENS_MIN ? SENS_MIN : v > SENS_MAX ? SENS_MAX : v; break;
     case SR_TS_INVERT_X:    s_inv_x = v != 0.0f; break;
     case SR_TS_INVERT_Y:    s_inv_y = v != 0.0f; break;
     case SR_TS_RECENTER:    s_recenter = v != 0.0f; break;
@@ -236,11 +247,14 @@ void sr_twinstick_tick(void) {
     if (gui_on()) {
         const int steps = gui_sens_steps();
         if (steps) {
-            s_speed *= powf(1.15f, (float)steps);
+            s_speed *= powf(1.15f, (float)steps);    /* the shortcut changes both, keeping their ratio */
+            s_speed_y *= powf(1.15f, (float)steps);
             if (s_speed < SENS_MIN) s_speed = SENS_MIN;
             if (s_speed > SENS_MAX) s_speed = SENS_MAX;
+            if (s_speed_y < SENS_MIN) s_speed_y = SENS_MIN;
+            if (s_speed_y > SENS_MAX) s_speed_y = SENS_MAX;
             cfg_save();
-            fprintf(stderr, "twinstick: camera sensitivity %.2f\n", s_speed);
+            fprintf(stderr, "twinstick: camera sensitivity %.2f, up/down %.2f\n", s_speed, s_speed_y);
         }
     }
     /* Only while the gameplay camera is live (its hooks ran within the last few frames):
@@ -258,7 +272,7 @@ void sr_twinstick_tick(void) {
             rx *= fabsf(rx);                         /* squared response, like the camera */
             if (s_inv_y) { mpitch = -mpitch; ry = -ry; }
             ry *= fabsf(ry);
-            const float dyaw = -myaw - rx * YAW_RATE * s_speed * dt, dpitch = -mpitch - ry * PITCH_RATE * s_speed * dt;
+            const float dyaw = -myaw - rx * YAW_RATE * s_speed * dt, dpitch = -mpitch - ry * PITCH_RATE * s_speed_y * dt;
             /* A lock-on is only dropped by a real turn: any mouse count dropped it before, and a
              * mouse always twitches a little when L is pressed, so it seemed not to lock (#31). */
             s_aim_turned += fabsf(dyaw) + fabsf(dpitch);
@@ -290,7 +304,7 @@ void sr_twinstick_tick(void) {
     /* ease the turn speed toward the stick so 30 Hz pad reads don't step visibly */
     const float k = step > 0.0f ? 1.0f - expf(-step / SMOOTH_S) : 1.0f;
     s_yaw_vel   += (-rx * YAW_RATE * s_speed - s_yaw_vel) * k;
-    s_pitch_vel += ( ry * PITCH_RATE * s_speed - s_pitch_vel) * k;   /* stick up = look up (eye lower) */
+    s_pitch_vel += ( ry * PITCH_RATE * s_speed_y - s_pitch_vel) * k;   /* stick up = look up (eye lower) */
     if (fabsf(rx) < 1e-4f && fabsf(s_yaw_vel) < 0.01f) s_yaw_vel = 0.0f;
     if (fabsf(ry) < 1e-4f && fabsf(s_pitch_vel) < 0.01f) s_pitch_vel = 0.0f;
     {   /* mouse camera: motion turns the camera directly (1:1, no speed curve) */
