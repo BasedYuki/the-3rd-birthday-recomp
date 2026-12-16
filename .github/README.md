@@ -211,8 +211,5 @@ GPL-2.0-or-later. This project builds on other people's work — see
 - [AljandrOrtega's PSP recompilation toolkit](https://github.com/AljandrOrtega/PSP-recompilation-project) — the recompiler and runtime this port started from
 - FFmpeg's ATRAC decoder (via PPSSPP's at3_standalone), SDL3
 
-Much of the code was written with the help of an AI model (Anthropic's Claude); the
-details are in [`runtime/CREDITS.md`](../runtime/CREDITS.md).
-
 *The 3rd Birthday* is a trademark of Square Enix. This project is not affiliated with or
 endorsed by Square Enix.
