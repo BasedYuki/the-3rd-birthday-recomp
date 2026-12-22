@@ -44,6 +44,22 @@ PP_BTN = {"l": "ltrigger", "r": "rtrigger"}
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 
+def instance_dir(inst):
+    """SR_TEST_INST=<n>: a run folder of its own (settings copied, big files hard-linked), so several
+    copies of the port can be tested at the same time without sharing cfg files, saves or the port."""
+    d = os.path.join(ROOT, "build", "inst", str(inst))
+    os.makedirs(d, exist_ok=True)
+    for f in ("game.dll", "image.bin", "SDL3.dll", "vulkan-1.dll", "libiconv-2.dll"):
+        src, dst = os.path.join(BUILD, f), os.path.join(d, f)
+        if os.path.exists(dst) and not os.path.samefile(src, dst): os.remove(dst)
+        if not os.path.exists(dst): os.link(src, dst)
+    for f in ("init.trace", "launch.cfg", "twinstick.cfg", "graphics.cfg"):
+        if os.path.exists(os.path.join(BUILD, f)): shutil.copy(os.path.join(BUILD, f), os.path.join(d, f))
+    for f in ("assets", "font", "unlocks"):
+        if os.path.isdir(os.path.join(BUILD, f)): shutil.copytree(os.path.join(BUILD, f), os.path.join(d, f), dirs_exist_ok=True)
+    return d
+
+
 class Port:
     name = "port"
 
@@ -52,7 +68,11 @@ class Port:
         for kv in os.environ.get("PORT_ENV", "").split():   # PORT_ENV="SR_DLGLOG=1 ...": extra debug env
             k, _, v = kv.partition("="); extra_env.setdefault(k, v)
         self.out = out
-        ms = os.path.join(BUILD, "memstick_drive")
+        inst = os.environ.get("SR_TEST_INST", "")
+        run = instance_dir(inst) if inst else BUILD
+        self.proc = "ULUS10567_drive" + inst
+        port = 45680 + int(inst or 0)
+        ms = os.path.join(run, "memstick_drive")
         shutil.rmtree(ms, ignore_errors=True)
         os.makedirs(os.path.join(ms, "PSP", "SAVEDATA"))
         if save:
@@ -61,27 +81,27 @@ class Port:
                     shutil.copytree(os.path.join(save, d), os.path.join(ms, "PSP", "SAVEDATA", d))
         for attempt in range(30):          # a previous run's process may still hold the file
             try:
-                shutil.copy(os.path.join(BUILD, exe + ".exe"), os.path.join(BUILD, "ULUS10567_drive.exe")); break
+                shutil.copy(os.path.join(BUILD, exe + ".exe"), os.path.join(run, self.proc + ".exe")); break
             except PermissionError:
-                subprocess.run(["taskkill", "/F", "/IM", "ULUS10567_drive.exe"], capture_output=True)
+                subprocess.run(["taskkill", "/F", "/IM", self.proc + ".exe"], capture_output=True)
                 time.sleep(1)
         env = dict(os.environ)
         for k in list(env):
             if k.startswith("SR_"): del env[k]
         env.update(PSP_ISO=next(os.path.join(ROOT, f) for f in os.listdir(ROOT) if f.endswith(".iso")),
                    SR_MEMSTICK=ms, PSP_VFPU_TABLES=os.path.join(ROOT, "assets", "vfpu").replace("\\", "/"),
-                   SR_CTRL="45680", SR_OFFSCREEN="1", SR_CONTROLS_CFG=os.path.join(out, "controls.cfg"), SR_CHEATS_CFG=os.path.join(out, "cheats.cfg"), SR_SHOTDIR=out, SR_MODDIR=out, SR_TWINSTICK="0", SR_INTERP="0", SR_SKIPINTRO="0", SR_NOINPUT="1",
+                   SR_CTRL=str(port), SR_OFFSCREEN="1", SR_CONTROLS_CFG=os.path.join(out, "controls.cfg"), SR_CHEATS_CFG=os.path.join(out, "cheats.cfg"), SR_SHOTDIR=out, SR_MODDIR=out, SR_TWINSTICK="0", SR_INTERP="0", SR_SKIPINTRO="0", SR_NOINPUT="1",
                    PATH=r"K:\msys64\ucrt64\bin;" + env.get("PATH", ""))
         if os.path.isdir(os.path.join(ROOT, "ppsspp", "assets", "vfpu")):
             env["PSP_VFPU_TABLES"] = os.path.join(ROOT, "ppsspp", "assets", "vfpu").replace("\\", "/")
         env.update(extra_env or {})
         self.err = open(os.path.join(out, "port.err"), "w")
-        self.p = subprocess.Popen([os.path.join(BUILD, "ULUS10567_drive.exe"), "--image", "image.bin", "08804000",
-                                   "08AF9774", "init.trace", "none", "--gui"], cwd=BUILD, env=env,
+        self.p = subprocess.Popen([os.path.join(run, self.proc + ".exe"), "--image", "image.bin", "08804000",
+                                   "08AF9774", "init.trace", "none", "--gui"], cwd=run, env=env,
                                   stdout=subprocess.DEVNULL, stderr=self.err)
         for _ in range(100):
             try:
-                self.s = socket.create_connection(("127.0.0.1", 45680), timeout=10); break
+                self.s = socket.create_connection(("127.0.0.1", port), timeout=10); break
             except OSError:
                 time.sleep(0.2)
         self.f = self.s.makefile("rw")
@@ -108,7 +128,7 @@ class Port:
         # shot_game() saves the internal-resolution game image alone.
         path = os.path.join(self.out, name + ".png")
         subprocess.run(["powershell", "-NoProfile", "-File", os.path.join(ROOT, "tools", "capture_window.ps1"),
-                        "-Process", "ULUS10567_drive", "-Out", path, "-Client"], capture_output=True)
+                        "-Process", self.proc, "-Out", path, "-Client"], capture_output=True)
 
     def shot_game(self, name):
         path = os.path.join(self.out, name + ".png")

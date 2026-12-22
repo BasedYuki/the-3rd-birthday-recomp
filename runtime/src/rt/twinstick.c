@@ -107,6 +107,8 @@ static int s_snap = 0;                               /* R3 / O reset in progress
 static float s_idle_s = 0.0f;                        /* time since the right stick was last used */
 static int s_moving = 0;                             /* left stick pushed (last pad sample) */
 static unsigned s_pose_tick = 0;                     /* pad read when the game last built Aya's aim pose */
+static int s_in_on = 0;                              /* easing into the game's camera (L, no aim) */
+static unsigned s_rel_tick = 0;                      /* and last let go */
 static unsigned s_l_tick = 0;                        /* pad read when L was last pressed */
 static int s_l_noaim = 0;                            /* L held where Aya can't aim (no aim pose came) */
 static int s_noaim_area = 0;                         /* the last L here built no aim pose */
@@ -141,7 +143,8 @@ static int aya_live(void) { return s_aya && s_aya_tick && s_ticks - s_aya_tick <
  * aim (a corridor in scene 35, safe rooms) the game still builds her pose with mat_from_yaw
  * while she walks with L held, so that alone took L as aiming (issue #26: free aim turned her to
  * the camera and the stick fallback gave the right stick to her movement). */
-static int aim_flag(void) { return aya_live() && MEM_R32(s_aya + 0x1580u) != 0; }
+static int aim_flag(void) { return aya_live() && MEM_R32(s_aya + 0x1580u) - 1u < 0xFFFFu; }   /* (garbage while a scene loads) */
+static int locked_on(void) { return aya_live() && MEM_R32(s_aya + 0x434u) != 0xFFFFFFFFu; }   /* never where she can't aim */
 
 /* The eye we last wrote into each camera object, so a second pass in the same frame (the
  * game calls these routines more than once) doesn't rotate it again. */
@@ -542,7 +545,14 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
             }
         }
         if (!(*btn & 0x0100u)) s_l_noaim = 0;
-        else if (s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u) s_noaim_area = 0;   /* aiming works */
+        else if ((s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u) || aim_flag() || locked_on()) {   /* aiming works */
+            /* The flag or a lock-on counts too: with an enemy to the side Aya turns to it first, and
+             * while she is being hit she can't pose at all; that was taken for a place without
+             * aiming. The camera then went behind her in the middle of the aim, and jumped again at
+             * every L after that (#31). */
+            if (s_l_noaim) { s_l_noaim = 0; s_in_on = 0; }
+            s_noaim_area = 0;
+        }
         else if (!s_l_noaim && s_ticks - s_l_tick >= NOAIM_TICKS) {
             s_l_noaim = 1; s_aim_pending = 0;
             if (s_ticks - s_hook_tick <= 4) s_noaim_area = 1;   /* not from a movie or menu */
@@ -565,6 +575,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
                     s_aya ? MEM_R32(s_aya + 0x1580u) : 0xFFu, s_aya ? rdf(s_aya + 0x390u) : -1.0f,
                     s_btn_special, s_moving, s_aim_stick);
     }
+    if (s_aiming && !(*btn & 0x0100u)) s_rel_tick = s_ticks;
     s_aiming = (*btn & 0x0100u) != 0;
 }
 
@@ -578,10 +589,10 @@ static uint32_t s_tgt_obj; static float s_tgt_written[3], s_tgt_orig[3];
 #define BLEND_S 0.35
 static int s_blend_on = 0; static double s_blend_t0;
 static float s_bl_eye[3], s_bl_tgt[3], s_sp_eye[3], s_sp_tgt[3];
-static int s_sp_ok = 0;
+static int s_sp_ok = 0, s_sp_aim = 0;                /* s_sp_aim: it was the aim camera */
 static float s_fv_eye[3], s_fv_tgt[3];               /* the follow view last shown (all styles) */
 static int s_fv_ok = 0;
-static int s_in_on = 0; static double s_in_t0;        /* easing into the game's camera (L, no aim) */
+static double s_in_t0;                               /* easing into the game's camera (L, no aim) */
 static float s_in_eye[3], s_in_tgt[3];
 static int s_soft = 0;                               /* the special camera is the L-no-aim one */
 static float s_view_eye[3], s_view_tgt[3];           /* the last follow view we showed */
@@ -594,6 +605,8 @@ static int s_view_ok = 0;
  * shoulder), so the game's sweep missed the walls ours ran into. The sweep is given our line
  * instead; how far the game then lets its eye go (s_col_*) shortens our camera the same way. */
 #define COLLIDE_RA 0x08AC1548u
+#define WALL_IN_TC  0.05f     /* seconds: towards Aya when a wall gets in the way */
+#define WALL_OUT_TC 0.20f     /* and back out once it is gone */
 static float s_col_start[3], s_col_len = 0.0f, s_col_nominal = 0.0f;
 static unsigned s_col_tick = 0;
 
@@ -673,6 +686,13 @@ static void rotate_camera(uint32_t base, const char *why) {
         wall = sqrtf(dx * dx + dy * dy + dz * dz) / s_col_len;
         if (wall > 1.0f) wall = 1.0f;
         if (wall < 0.05f) wall = 0.05f;
+        /* The sweep's answer jumps from one frame to the next at a pillar or a corner, and the whole
+         * view with it: go in over a few frames, back out slower (#31). */
+        static float eased = 1.0f; static double wt = 0.0;
+        const double wn = now_s(); const float wdt = (float)(wn - wt); wt = wn;
+        if (wdt > 0.25f || wdt < 0.0f || !s_view_ok) eased = wall;   /* first frame of this view */
+        else eased += (wall - eased) * (1.0f - expf(-wdt / (wall < eased ? WALL_IN_TC : WALL_OUT_TC)));
+        wall = eased;
         dist = s_col_nominal;                        /* the game's eye is on our line now: its own distance */
         { static int n = 0; static float last = 1.0f; if (getenv("SR_WALLLOG") && fabsf(wall - last) > 0.05f && n++ < 200) { last = wall; fprintf(stderr, "WALL %.2f\n", wall); } }
     }
@@ -720,7 +740,21 @@ static void rotate_camera(uint32_t base, const char *why) {
  * own (unrotated) target or eye that no follow motion produces in one frame; the offset is
  * then dropped so the new shot starts exactly as the game frames it. */
 static uint32_t s_cut_src = 0;
-static float s_cut_tgt[3], s_cut_eye[3];
+static int s_shown_ok = 0;                           /* the last view shown is usable (view_shown) */
+static float s_cut_tgt[3], s_cut_eye[3], s_cut_aya[3];
+static uint32_t s_cut_aya_obj = 0;                   /* s_cut_aya is this Aya's position */
+
+/* A hit can put Aya 80 units further in one frame, and the game's camera with her. That is no cut:
+ * dropping the player's direction for it turned the view with every such hit (#31). */
+static int moved_with_aya(const float *t) {
+    if (!aya_live() || s_cut_aya_obj != s_aya) return 0;
+    float moved = 0.0f, off = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        const float da = rdf(s_aya + 0x50u + 4 * i) - s_cut_aya[i], d = t[i] - s_cut_tgt[i] - da;
+        moved += da * da; off += d * d;
+    }
+    return moved > 30.0f * 30.0f && moved < 250.0f * 250.0f && off < 50.0f * 50.0f;
+}
 
 static void reset_offset(const char *why) {
     if (s_yaw_off != 0.0f || s_pitch_off != 0.0f)
@@ -750,6 +784,15 @@ static void check_cut(uint32_t src) {
             if (n++ < 30) fprintf(stderr, "twinstick: view camera source 0x%08x -> 0x%08x\n", s_cut_src, src);
             reset_offset("new camera source");
             s_noaim_area = 0;
+            /* another room or shot: nothing to ease from (through a door with L just let go, the view
+             * flew across the whole level from the old room) */
+            s_sp_ok = s_blend_on = s_in_on = s_shown_ok = s_fv_ok = 0;
+        }
+        else if (dt > fmaxf(0.3f * dist, 60.0f) && !s_suspended && moved_with_aya(t)) {
+            if (s_fv_ok) {                           /* follow her there over a moment */
+                memcpy(s_bl_eye, s_fv_eye, sizeof(s_bl_eye)); memcpy(s_bl_tgt, s_fv_tgt, sizeof(s_bl_tgt));
+                s_blend_on = 1; s_blend_t0 = now_s();
+            }
         }
         else if (dt > fmaxf(0.3f * dist, 60.0f)) reset_offset("target jump");
         /* with cam_collide the game's eye follows our turns, so only its target tells a cut */
@@ -758,6 +801,8 @@ static void check_cut(uint32_t src) {
     s_cut_src = src;
     memcpy(s_cut_tgt, t, sizeof(t));
     memcpy(s_cut_eye, e, sizeof(e));
+    s_cut_aya_obj = aya_live() ? s_aya : 0;
+    if (s_cut_aya_obj) for (int i = 0; i < 3; i++) s_cut_aya[i] = rdf(s_aya + 0x50u + 4 * i);
 }
 
 /* Special cameras. The orbit only belongs on the game's normal follow camera. Aim (L, also the
@@ -815,11 +860,11 @@ static void update_special(uint32_t src) {
             s_in_on = 1; s_in_t0 = now_s();
         }
         if (!special) s_in_on = 0;
-        if (!special && (s_style || s_soft) && s_sp_ok) {   /* the ease starts at the special camera's view */
+        if (!special && (s_style || s_soft || s_sp_aim) && s_sp_ok) {   /* the ease starts at the special camera's view */
             memcpy(s_bl_eye, s_sp_eye, sizeof(s_bl_eye)); memcpy(s_bl_tgt, s_sp_tgt, sizeof(s_bl_tgt));
             s_blend_on = 1; s_blend_t0 = now_s();
         }
-        s_sp_ok = 0;
+        s_sp_ok = s_sp_aim = 0;
         static int n = 0;
         if (n++ < 400)
             fprintf(stderr, "twinstick: %s camera (fov %.3f, follow fov %.3f, %s)\n",
@@ -900,6 +945,122 @@ static void ease_view(uint32_t src, const float *eye, const float *tgt, double t
         wrf(e, eye[i] + (rdf(e) - eye[i]) * k);
         wrf(t, tgt[i] + (rdf(t) - tgt[i]) * k);
     }
+}
+
+/* The aim camera's cuts, smoothed (#31, #22: "the camera jolts"). When L locks on to an enemy the
+ * game blends from its own camera to a view of the enemy over ten frames, in straight lines: the
+ * point looked at passes close by the eye, so the view whips round, up to 120 degrees in one frame,
+ * and the last frame jumps the rest of the way. On the PSP the camera is always behind Aya and the
+ * turn is small; with a camera the player turned it isn't. When such a cut shows up right after L
+ * is pressed or let go, or when the lock moves to another enemy, the view swings around Aya after
+ * the game's one instead (a critically damped spring on its angles and distances) until it has caught
+ * up, then the game's own view is shown untouched again. No cut, no smoothing: aiming by hand
+ * is never delayed. */
+#define AIM_FRESH     30         /* pad reads after L is pressed in which the aim camera may cut */
+#define AIM_FRESH_REL 14         /* and after it is let go (its way back) */
+#define AIM_SETTLE    14         /* reads the spring stays soft: the game's blend takes ten */
+#define AIM_SPRING    16.0f      /* 1/s: a turn takes about a quarter of a second */
+#define AIM_CUT_ANG   0.12f      /* a cut: the view turns this much in one frame (radians) ... */
+#define AIM_CUT_EYE   50.0f      /* ... or the eye moves this far */
+enum { VS_YAW, VS_PITCH, VS_LEN, VS_AROUND, VS_R, VS_H, VS_N };   /* a view, as seen from Aya */
+static float s_shown[6];                             /* the view last shown (eye, target) */
+static float s_shown_vs[VS_N], s_shown_vel[VS_N];
+static double s_shown_t;
+static float s_ae_raw[6], s_ae_wrote[6];             /* the game's own aim view, and what we left in its place */
+static int s_ae_live = 0, s_ae_on = 0, s_ae_lock_n = 0;
+static unsigned s_ae_until;
+static uint32_t s_ae_lock;
+static float s_ae_x[VS_N], s_ae_v[VS_N];
+
+static float wrap_pi(float a) {
+    while (a > 3.14159265f) a -= 6.2831853f;
+    while (a < -3.14159265f) a += 6.2831853f;
+    return a;
+}
+static void view_rd(uint32_t src, float *v) {
+    for (int i = 0; i < 3; i++) { v[i] = rdf(src + 0x10 + 4 * i); v[3 + i] = rdf(src + 0x20 + 4 * i); }
+}
+static void view_angles(const float *v, float *yaw, float *pitch, float *len) {
+    const float x = v[3] - v[0], y = v[4] - v[1], z = v[5] - v[2], h = sqrtf(x * x + z * z);
+    *yaw = atan2f(x, z); *pitch = atan2f(y, h); *len = sqrtf(h * h + y * y);
+}
+static int view_cut(const float *a, const float *b) {
+    float ya, pa, la, yb, pb, lb;
+    view_angles(a, &ya, &pa, &la); view_angles(b, &yb, &pb, &lb);
+    const float x = b[0] - a[0], y = b[1] - a[1], z = b[2] - a[2];
+    return fabsf(wrap_pi(yb - ya)) > AIM_CUT_ANG || fabsf(pb - pa) > AIM_CUT_ANG || x * x + y * y + z * z > AIM_CUT_EYE * AIM_CUT_EYE;
+}
+/* The view as angles and distances from Aya; angles unwrapped to lie next to those of ref. */
+static void view_state(const float *v, const float *ref, float *o) {
+    const float x = v[0] - rdf(s_aya + 0x50u), z = v[2] - rdf(s_aya + 0x58u);
+    view_angles(v, &o[VS_YAW], &o[VS_PITCH], &o[VS_LEN]);
+    o[VS_R] = sqrtf(x * x + z * z); o[VS_H] = v[1] - rdf(s_aya + 0x54u);
+    /* the eye's side of Aya, opposite the way it looks; too close to her it has none */
+    o[VS_AROUND] = o[VS_R] > 5.0f ? atan2f(-x, -z) : o[VS_YAW];
+    o[VS_AROUND] = o[VS_YAW] + wrap_pi(o[VS_AROUND] - o[VS_YAW]);
+    if (ref) {
+        const float d = ref[VS_YAW] + wrap_pi(o[VS_YAW] - ref[VS_YAW]) - o[VS_YAW];
+        o[VS_YAW] += d; o[VS_AROUND] += d;
+        o[VS_AROUND] = ref[VS_AROUND] + wrap_pi(o[VS_AROUND] - ref[VS_AROUND]);
+    }
+}
+static int view_sane(const float *x) {               /* no NaN / infinity from memory being loaded */
+    for (int i = 0; i < VS_N; i++) if (!(fabsf(x[i]) < 1e6f)) return 0;
+    return 1;
+}
+static void view_shown(uint32_t src) {               /* once per frame, after everything else */
+    float x[VS_N]; const double t = now_s(); const float dt = (float)(t - s_shown_t);
+    view_rd(src, s_shown); s_shown_t = t;
+    if (!aya_live()) { s_shown_ok = 0; return; }
+    view_state(s_shown, s_shown_ok ? s_shown_vs : NULL, x);
+    if (!view_sane(x)) { s_shown_ok = 0; return; }   /* start afresh from the next good one */
+    for (int i = 0; i < VS_N; i++) s_shown_vel[i] = s_shown_ok && dt > 0.01f && dt < 0.1f ? (x[i] - s_shown_vs[i]) / dt : 0.0f;
+    memcpy(s_shown_vs, x, sizeof(x)); s_shown_ok = 1;
+}
+
+static void aim_ease(uint32_t src) {
+    const float fov = rdf(src + 0x50), std = fov_standard();
+    if (!(s_aiming || s_sp_aim) || s_l_noaim || !s_shown_ok || !aya_live() ||
+        (std > 0.0f && fov < 0.5f * std)) {          /* a scope: its view is meant to cut */
+        s_ae_live = s_ae_on = 0; return;
+    }
+    float v[6]; view_rd(src, v);
+    if (s_ae_live && memcmp(v, s_ae_wrote, sizeof(v)) == 0) memcpy(v, s_ae_raw, sizeof(v));   /* not rewritten: ours */
+    const uint32_t lock = MEM_R32(s_aya + 0x434u);
+    if (!s_ae_live) { memcpy(s_ae_raw, s_shown, sizeof(v)); s_ae_lock = lock; s_ae_lock_n = 0; }
+    if (lock != s_ae_lock) { s_ae_lock = lock; s_ae_lock_n = 6; } else if (s_ae_lock_n) s_ae_lock_n--;
+    const int fresh = s_aiming ? s_ticks - s_l_tick <= AIM_FRESH && !s_aim_moved : s_ticks - s_rel_tick <= AIM_FRESH_REL;
+    if (!s_ae_on && (fresh || s_ae_lock_n) && view_cut(s_ae_raw, v)) {
+        memcpy(s_ae_x, s_shown_vs, sizeof(s_ae_x)); memcpy(s_ae_v, s_shown_vel, sizeof(s_ae_v));
+        s_ae_on = 1; s_ae_until = s_ticks + AIM_SETTLE;
+    }
+    memcpy(s_ae_raw, v, sizeof(v)); s_ae_live = 1;
+    if (s_ae_on) {
+        float to[VS_N], dt = (float)(now_s() - s_shown_t);
+        if (dt < 0.005f) dt = 0.005f;
+        if (dt > 0.07f) dt = 0.07f;
+        const int over = (int)(s_ticks - s_ae_until);
+        /* once the game's blend is over the spring stiffens, so it always catches up */
+        const float w = AIM_SPRING * (over > 0 ? 1.0f + 0.25f * (float)over : 1.0f), ex = expf(-w * dt);
+        view_state(v, s_ae_x, to);
+        for (int i = 0; i < VS_N; i++) {
+            const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt;
+            s_ae_v[i] = (s_ae_v[i] - w * q) * ex;
+            s_ae_x[i] = to[i] + (d + q) * ex;
+        }
+        if (!view_sane(s_ae_x) || (over > 0 && fabsf(s_ae_x[VS_YAW] - to[VS_YAW]) < 0.01f && fabsf(s_ae_x[VS_PITCH] - to[VS_PITCH]) < 0.01f &&
+             fabsf(s_ae_x[VS_R] - to[VS_R]) < 4.0f && fabsf(s_ae_x[VS_AROUND] - to[VS_AROUND]) * to[VS_R] < 4.0f) || over > 40)
+            s_ae_on = 0;
+        else {
+            const float *x = s_ae_x, ch = cosf(x[VS_PITCH]) * x[VS_LEN];
+            v[0] = rdf(s_aya + 0x50u) - sinf(x[VS_AROUND]) * x[VS_R];
+            v[1] = rdf(s_aya + 0x54u) + x[VS_H];
+            v[2] = rdf(s_aya + 0x58u) - cosf(x[VS_AROUND]) * x[VS_R];
+            v[3] = v[0] + sinf(x[VS_YAW]) * ch; v[4] = v[1] + sinf(x[VS_PITCH]) * x[VS_LEN]; v[5] = v[2] + cosf(x[VS_YAW]) * ch;
+        }
+    }
+    for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
+    memcpy(s_ae_wrote, v, sizeof(v));
 }
 
 /* Widescreen cameras set up through cam_setup: the camera object keeps its aspect at +0x570
@@ -996,18 +1157,21 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 if (dx * dx + dz * dz > 1.0f) { s_view_look = atan2f(dx, dz); s_view_look_ok = 1; }
             } else {
                 const uint32_t src = s->r[5];       /* the special camera's view, for the ease back */
-                if (getenv("SR_VIEWLOG")) fprintf(stderr, "viewlog: game's special view eye %.0f %.0f %.0f tgt %.0f %.0f %.0f\n",
+                if (getenv("SR_VIEWLOG")) fprintf(stderr, "viewlog: game's special view fov %.3f eye %.0f %.0f %.0f tgt %.0f %.0f %.0f\n", rdf(src + 0x50),
                     rdf(src + 0x10), rdf(src + 0x14), rdf(src + 0x18), rdf(src + 0x20), rdf(src + 0x24), rdf(src + 0x28));
                 if (s_in_on) ease_view(src, s_in_eye, s_in_tgt, s_in_t0, &s_in_on);
-                for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
-                s_sp_ok = 1;
+                aim_check(src);                     /* the game's own view, before ours goes in */
                 early_aim_latch(src, 1);
-                aim_check(src);
+                aim_ease(src);
+                for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
+                s_sp_ok = 1; if (s_aiming && !s_l_noaim) s_sp_aim = 1;
             }
+            if (!s_suspended) s_ae_live = s_ae_on = 0;
+            view_shown(s->r[5]);
             static int vl = -1; if (vl < 0) vl = getenv("SR_VIEWLOG") ? 1 : 0;   /* the view shown, every frame */
             if (vl) {
                 const uint32_t v = s->r[5];
-                fprintf(stderr, "viewlog: tick %u yaw %.3f %s eye %.0f %.0f %.0f tgt %.0f %.0f %.0f aya %.0f %.0f %.0f lock %08x src %08x\n", s_ticks,
+                fprintf(stderr, "viewlog: tick %u yaw %.3f %s eye %.1f %.1f %.1f tgt %.1f %.1f %.1f aya %.1f %.1f %.1f lock %08x src %08x\n", s_ticks,
                         atan2f(rdf(v + 0x20) - rdf(v + 0x10), rdf(v + 0x28) - rdf(v + 0x18)), s_suspended ? "special" : "follow",
                         rdf(v + 0x10), rdf(v + 0x14), rdf(v + 0x18), rdf(v + 0x20), rdf(v + 0x24), rdf(v + 0x28),
                         s_aya ? rdf(s_aya + 0x50) : 0.0f, s_aya ? rdf(s_aya + 0x54) : 0.0f, s_aya ? rdf(s_aya + 0x58) : 0.0f,
