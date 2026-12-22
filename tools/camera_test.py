@@ -18,7 +18,7 @@ import scenarios
 def run(style):
     out = os.path.join(drive.SCRATCH, "camera", style)
     shutil.rmtree(out, ignore_errors=True); os.makedirs(out)
-    tmp = os.path.join(drive.BUILD, "save_scene")
+    tmp = os.path.join(drive.BUILD, "save_scene" + os.environ.get("SR_TEST_INST", ""))
     shutil.rmtree(tmp, ignore_errors=True); shutil.copytree(drive.SAVES["user"][0], tmp)
     f = os.path.join(tmp, "ULUS10567DATA00", "3RDDATA.BIN")
     d = bytearray(open(f, "rb").read()); struct.pack_into("<I", d, 0xB9D8, 0xFFFF0000 | 25); open(f, "wb").write(d)

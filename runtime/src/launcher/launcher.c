@@ -569,6 +569,10 @@ static DWORD WINAPI prepare_thread(void *arg) {
     snprintf(cmd, sizeof(cmd), "\"kit\\python\\python.exe\" \"kit\\tools\\prepare.py\" --iso \"%s\" --game-dir .", s_iso);
     /* the kit's Python must not see another Python's settings */
     SetEnvironmentVariableA("PYTHONHOME", NULL); SetEnvironmentVariableA("PYTHONPATH", NULL);
+    /* A letter the PC's code page doesn't have (codegen.py prints one with an accent) must not stop
+     * the translation (#33: Russian Windows, cp1251). Only the error handling changes: the encoding
+     * stays the PC's own, which is what the message boxes here show. */
+    SetEnvironmentVariableA("PYTHONIOENCODING", ":replace"); SetEnvironmentVariableA("PYTHONUTF8", NULL);
     BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     CloseHandle(wr);
     if (!ok) { CloseHandle(rd); snprintf(s_prep_err, sizeof(s_prep_err), "Could not start the kit (kit\\python\\python.exe).");
@@ -606,7 +610,8 @@ static void prepare(void) {
     if (GetFileAttributesA("kit/tools/prepare.py") == INVALID_FILE_ATTRIBUTES) {
         MessageBoxA(s_win, "The kit folder is missing next to the launcher.", "Prepare game", MB_ICONERROR); return;
     }
-    if (MessageBoxA(s_win, "The game is built once from your disc image, on this PC (about 3-10 minutes,\n"
+    if (!getenv("SR_PREP_AUTO") &&             /* tests: start without asking, no message at the end */
+        MessageBoxA(s_win, "The game is built once from your disc image, on this PC (about 3-10 minutes,\n"
                     "depending on the processor). Nothing is downloaded.\n\nStart now?", "Prepare game",
                     MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     s_preparing = 1;
@@ -685,7 +690,8 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         } else {
             SetWindowTextA(s_status, "Preparing the game failed - see the message.");
             char m[2300]; snprintf(m, sizeof(m), "Preparing the game failed.\n\n%s", s_prep_err[0] ? s_prep_err : "(no details)");
-            MessageBoxA(w, m, "Prepare game", MB_ICONERROR);
+            if (getenv("SR_PREP_AUTO")) SetWindowTextA(s_status, m);
+            else MessageBoxA(w, m, "Prepare game", MB_ICONERROR);
         }
         return 0;
     }
