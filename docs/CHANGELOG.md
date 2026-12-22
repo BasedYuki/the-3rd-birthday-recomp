@@ -3,6 +3,19 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.30 - 2026-12-22
+
+- "Prepare game" no longer fails on windows set to russian, arabic, japanese, greek or thai (one
+  of the build scripts printed a letter those can't show and crashed). thanks #33
+- the camera jolt in fights is gone: when you press L and it locks onto an enemy the camera swings
+  over to it instead of cutting there in one frame. thanks #31 #22
+- getting hit no longer resets the direction you turned the camera to
+- aiming while an enemy is hitting you, or is off to the side, no longer throws the camera behind aya
+- the camera moves in and out smoothly next to walls instead of popping
+- going through a door right after letting go of L no longer sends the camera flying across the map
+
+if your game is already prepared there's no need to do it again
+
 ## 0.9.29 - 2026-12-15
 
 - camera speed is split in two in the esc menu: "camera speed left/right" and "camera speed
