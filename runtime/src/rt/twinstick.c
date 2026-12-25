@@ -741,6 +741,7 @@ static void rotate_camera(uint32_t base, const char *why) {
  * then dropped so the new shot starts exactly as the game frames it. */
 static uint32_t s_cut_src = 0;
 static int s_shown_ok = 0;                           /* the last view shown is usable (view_shown) */
+static int s_ae_on = 0;                              /* the shown view is on a spring behind the real one */
 static float s_cut_tgt[3], s_cut_eye[3], s_cut_aya[3];
 static uint32_t s_cut_aya_obj = 0;                   /* s_cut_aya is this Aya's position */
 
@@ -786,7 +787,7 @@ static void check_cut(uint32_t src) {
             s_noaim_area = 0;
             /* another room or shot: nothing to ease from (through a door with L just let go, the view
              * flew across the whole level from the old room) */
-            s_sp_ok = s_blend_on = s_in_on = s_shown_ok = s_fv_ok = 0;
+            s_sp_ok = s_blend_on = s_in_on = s_shown_ok = s_fv_ok = s_ae_on = 0;
         }
         else if (dt > fmaxf(0.3f * dist, 60.0f) && !s_suspended && moved_with_aya(t)) {
             if (s_fv_ok) {                           /* follow her there over a moment */
@@ -814,6 +815,7 @@ static void check_cut(uint32_t src) {
  * reference. While a special camera is live the offset is dropped and nothing is rotated, so the
  * normal camera comes back behind Aya. */
 #define FOV_SLOTS 6
+#define AIM_FRESH_REL 14         /* pad reads after L is let go in which the aim camera is on its way back */
 static struct { float fov, w; } s_fov[FOV_SLOTS];
 
 static float fov_standard(void) {
@@ -841,6 +843,15 @@ static void update_special(uint32_t src) {
     if (fov_ok && !s_btn_special) fov_observe(fov);
     const float std = fov_standard();
     int by_fov = fov_ok && std > 0.0f && fabsf(fov - std) > 0.02f * std;
+    {   /* After L is let go the game blends back over ten frames. A handgun hardly zooms, so its
+         * field of view was within the 2% early in that blend: the direction was then taken from the
+         * middle of it, and the view jumped when the game's follow camera really was back (#31,
+         * quick presses). Wait until the field of view has arrived, or stopped changing. */
+        static float pfov = 0.0f; static int still = 0;
+        still = fabsf(fov - pfov) < 1e-5f ? still + 1 : 0; pfov = fov;
+        if (fov_ok && std > 0.0f && s_suspended && s_sp_aim && !s_aiming && still < 3 &&
+            s_ticks - s_rel_tick <= AIM_FRESH_REL && fabsf(fov - std) > 0.0005f * std) by_fov = 1;
+    }
     {   /* A long look at another camera (the Overdive Room's computer, a boss intro) can make its
          * field of view "the standard"; then the real follow camera counted as special and the
          * right stick stopped turning it (issue #27). A "special" view while Aya is walked with
@@ -871,6 +882,7 @@ static void update_special(uint32_t src) {
                     special ? "special" : "follow", fov, std,
                     s_btn_special ? "button held" : by_fov ? "fov differs" : "back to normal");
         s_suspended = special;
+        s_ae_on = 0;
         s_soft = special && s_l_noaim;
     }
     if (special && (s_yaw_off != 0.0f || s_pitch_off != 0.0f)) {
@@ -957,7 +969,6 @@ static void ease_view(uint32_t src, const float *eye, const float *tgt, double t
  * up, then the game's own view is shown untouched again. No cut, no smoothing: aiming by hand
  * is never delayed. */
 #define AIM_FRESH     30         /* pad reads after L is pressed in which the aim camera may cut */
-#define AIM_FRESH_REL 14         /* and after it is let go (its way back) */
 #define AIM_SETTLE    14         /* reads the spring stays soft: the game's blend takes ten */
 #define AIM_SPRING    16.0f      /* 1/s: a turn takes about a quarter of a second */
 #define AIM_CUT_ANG   0.12f      /* a cut: the view turns this much in one frame (radians) ... */
@@ -967,7 +978,8 @@ static float s_shown[6];                             /* the view last shown (eye
 static float s_shown_vs[VS_N], s_shown_vel[VS_N];
 static double s_shown_t;
 static float s_ae_raw[6], s_ae_wrote[6];             /* the game's own aim view, and what we left in its place */
-static int s_ae_live = 0, s_ae_on = 0, s_ae_lock_n = 0;
+static int s_ae_live = 0, s_ae_lock_n = 0;
+static int s_held = 0;                               /* classic: the last view was held (L down, no aim yet) */
 static unsigned s_ae_until;
 static uint32_t s_ae_lock;
 static float s_ae_x[VS_N], s_ae_v[VS_N];
@@ -1018,6 +1030,35 @@ static void view_shown(uint32_t src) {               /* once per frame, after ev
     memcpy(s_shown_vs, x, sizeof(x)); s_shown_ok = 1;
 }
 
+static void spring_start(void) {                     /* from the view shown last, at the speed it had */
+    memcpy(s_ae_x, s_shown_vs, sizeof(s_ae_x)); memcpy(s_ae_v, s_shown_vel, sizeof(s_ae_v));
+    s_ae_on = 1; s_ae_until = s_ticks + AIM_SETTLE;
+}
+static void spring_step(float *v) {                  /* v: where to; replaced by the view to show */
+    float to[VS_N], dt = (float)(now_s() - s_shown_t);
+    if (dt < 0.005f) dt = 0.005f;
+    if (dt > 0.07f) dt = 0.07f;
+    const int over = (int)(s_ticks - s_ae_until);
+    /* once the game's blend is over the spring stiffens, so it always catches up */
+    const float w = AIM_SPRING * (over > 0 ? 1.0f + 0.25f * (float)over : 1.0f), ex = expf(-w * dt);
+    view_state(v, s_ae_x, to);
+    for (int i = 0; i < VS_N; i++) {
+        const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt;
+        s_ae_v[i] = (s_ae_v[i] - w * q) * ex;
+        s_ae_x[i] = to[i] + (d + q) * ex;
+    }
+    if (!view_sane(s_ae_x) || (over > 0 && fabsf(s_ae_x[VS_YAW] - to[VS_YAW]) < 0.01f && fabsf(s_ae_x[VS_PITCH] - to[VS_PITCH]) < 0.01f &&
+         fabsf(s_ae_x[VS_R] - to[VS_R]) < 4.0f && fabsf(s_ae_x[VS_AROUND] - to[VS_AROUND]) * to[VS_R] < 4.0f) || over > 40)
+        s_ae_on = 0;
+    else {
+        const float *x = s_ae_x, ch = cosf(x[VS_PITCH]) * x[VS_LEN];
+        v[0] = rdf(s_aya + 0x50u) - sinf(x[VS_AROUND]) * x[VS_R];
+        v[1] = rdf(s_aya + 0x54u) + x[VS_H];
+        v[2] = rdf(s_aya + 0x58u) - cosf(x[VS_AROUND]) * x[VS_R];
+        v[3] = v[0] + sinf(x[VS_YAW]) * ch; v[4] = v[1] + sinf(x[VS_PITCH]) * x[VS_LEN]; v[5] = v[2] + cosf(x[VS_YAW]) * ch;
+    }
+}
+
 static void aim_ease(uint32_t src) {
     const float fov = rdf(src + 0x50), std = fov_standard();
     if (!(s_aiming || s_sp_aim) || s_l_noaim || !s_shown_ok || !aya_live() ||
@@ -1030,35 +1071,9 @@ static void aim_ease(uint32_t src) {
     if (!s_ae_live) { memcpy(s_ae_raw, s_shown, sizeof(v)); s_ae_lock = lock; s_ae_lock_n = 0; }
     if (lock != s_ae_lock) { s_ae_lock = lock; s_ae_lock_n = 6; } else if (s_ae_lock_n) s_ae_lock_n--;
     const int fresh = s_aiming ? s_ticks - s_l_tick <= AIM_FRESH && !s_aim_moved : s_ticks - s_rel_tick <= AIM_FRESH_REL;
-    if (!s_ae_on && (fresh || s_ae_lock_n) && view_cut(s_ae_raw, v)) {
-        memcpy(s_ae_x, s_shown_vs, sizeof(s_ae_x)); memcpy(s_ae_v, s_shown_vel, sizeof(s_ae_v));
-        s_ae_on = 1; s_ae_until = s_ticks + AIM_SETTLE;
-    }
+    if (!s_ae_on && (fresh || s_ae_lock_n) && view_cut(s_ae_raw, v)) spring_start();
     memcpy(s_ae_raw, v, sizeof(v)); s_ae_live = 1;
-    if (s_ae_on) {
-        float to[VS_N], dt = (float)(now_s() - s_shown_t);
-        if (dt < 0.005f) dt = 0.005f;
-        if (dt > 0.07f) dt = 0.07f;
-        const int over = (int)(s_ticks - s_ae_until);
-        /* once the game's blend is over the spring stiffens, so it always catches up */
-        const float w = AIM_SPRING * (over > 0 ? 1.0f + 0.25f * (float)over : 1.0f), ex = expf(-w * dt);
-        view_state(v, s_ae_x, to);
-        for (int i = 0; i < VS_N; i++) {
-            const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt;
-            s_ae_v[i] = (s_ae_v[i] - w * q) * ex;
-            s_ae_x[i] = to[i] + (d + q) * ex;
-        }
-        if (!view_sane(s_ae_x) || (over > 0 && fabsf(s_ae_x[VS_YAW] - to[VS_YAW]) < 0.01f && fabsf(s_ae_x[VS_PITCH] - to[VS_PITCH]) < 0.01f &&
-             fabsf(s_ae_x[VS_R] - to[VS_R]) < 4.0f && fabsf(s_ae_x[VS_AROUND] - to[VS_AROUND]) * to[VS_R] < 4.0f) || over > 40)
-            s_ae_on = 0;
-        else {
-            const float *x = s_ae_x, ch = cosf(x[VS_PITCH]) * x[VS_LEN];
-            v[0] = rdf(s_aya + 0x50u) - sinf(x[VS_AROUND]) * x[VS_R];
-            v[1] = rdf(s_aya + 0x54u) + x[VS_H];
-            v[2] = rdf(s_aya + 0x58u) - cosf(x[VS_AROUND]) * x[VS_R];
-            v[3] = v[0] + sinf(x[VS_YAW]) * ch; v[4] = v[1] + sinf(x[VS_PITCH]) * x[VS_LEN]; v[5] = v[2] + cosf(x[VS_YAW]) * ch;
-        }
-    }
+    if (s_ae_on) spring_step(v);
     for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
     memcpy(s_ae_wrote, v, sizeof(v));
 }
@@ -1133,6 +1148,11 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
     case HOOK_CAMERA_COPY:     /* copy(dst = a0, src = a1): the view camera's source */
         s_hook_tick = s_ticks;
         if (s->r[4] == MEM_R32(ADDR_VIEWCAM_PTR) && s->r[5] != s->r[4]) {
+            /* Aya can start aiming after this frame's pad read, and the aim camera is live at once:
+             * the pad's answer is a frame old. That frame counted as a cut in the follow camera, and
+             * our view was rebuilt around the aim camera's target, 640 units off, at every L with a
+             * handgun (#31). Other weapons zoom faster, so their field of view gave them away. */
+            if (s_aiming && aim_flag()) s_btn_special = 1;
             check_cut(s->r[5]);
             update_special(s->r[5]);
             if (!s_suspended) {
@@ -1140,16 +1160,27 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 const uint32_t src = s->r[5];       /* where the picture looks: the free aim's start */
                 early_aim_latch(src, 0);            /* L held, aim pose not started yet */
                 if (!s_style && s_blend_on) {       /* classic, back from L-no-aim: ease (modern: rotate_camera) */
-                    if (s_yaw_off != 0.0f || s_pitch_off != 0.0f) s_blend_on = 0;   /* the stick took over */
+                    if (s_yaw_off != 0.0f || s_pitch_off != 0.0f) {   /* the stick took over: the rest on the spring */
+                        s_blend_on = 0; if (s_shown_ok && aya_live()) spring_start();
+                    }
                     else ease_view(src, s_bl_eye, s_bl_tgt, s_blend_t0, &s_blend_on);
                 }
                 /* classic: the game turns its camera behind Aya the moment L is pressed, before we
                  * can know whether she aims; hold the last view until then (then the aim camera
                  * or the ease into the game's camera takes over) */
                 if (!s_style && s_aiming && s_fv_ok && !s_noaim_area && s_ticks - s_l_tick <= NOAIM_TICKS &&
-                    !(s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u))
+                    !(s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u)) {
                     for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, s_fv_eye[i]); wrf(src + 0x20 + 4 * i, s_fv_tgt[i]); }
-                else {
+                    s_held = 1; s_ae_on = 0;
+                } else {
+                    /* L let go again before the aim began: the game has turned its camera meanwhile,
+                     * swing over to it instead of cutting there (#31) */
+                    if (s_held && s_shown_ok && aya_live()) spring_start();
+                    s_held = 0;
+                    if (s_ae_on && s_shown_ok && aya_live()) {
+                        float v[6]; view_rd(src, v); spring_step(v);
+                        for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
+                    } else s_ae_on = 0;
                     for (int i = 0; i < 3; i++) { s_fv_eye[i] = rdf(src + 0x10 + 4 * i); s_fv_tgt[i] = rdf(src + 0x20 + 4 * i); }
                     s_fv_ok = 1;
                 }
@@ -1166,7 +1197,8 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
                 s_sp_ok = 1; if (s_aiming && !s_l_noaim) s_sp_aim = 1;
             }
-            if (!s_suspended) s_ae_live = s_ae_on = 0;
+            if (!s_suspended) { s_ae_live = 0; if (s_style) s_ae_on = 0; }
+            else s_held = 0;
             view_shown(s->r[5]);
             static int vl = -1; if (vl < 0) vl = getenv("SR_VIEWLOG") ? 1 : 0;   /* the view shown, every frame */
             if (vl) {

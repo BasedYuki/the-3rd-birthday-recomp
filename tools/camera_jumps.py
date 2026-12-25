@@ -1,4 +1,5 @@
-"""Frames where the shown camera jumps: change of view direction (deg) and of the eye relative to Aya, beyond both neighbours."""
+"""Frames where the shown camera jumps: change of view direction (deg) and of the eye relative to Aya, beyond both neighbours.
+Aya = how far she herself moved in that frame (a hit throws her; the camera then only seems to jump)."""
 import math, os, re, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drive
@@ -33,4 +34,4 @@ for tag in sys.argv[1:]:
         if ra > 4 or re_ > 0.12 * dist: ev.append((max(ra / 4, re_ / (0.12 * dist)), i, D[i]))
     print("== %s: %d frames, %.1f fps, eye distance %.0f, jumps %d" % (tag, len(R), len(R) / span if span else 0, dist, len(ev)))
     for _, i, d in sorted(ev, reverse=True)[:9]:
-        r = R[i]; print("   %-11s turn %5.1f deg  eye %4.0f  %-7s L+%-4d rel+%-4d lock %d wall %.2f  %s" % (r["mk"], d[0], d[1], r["s"], min(r["t"] - r["lp"], 9999), min(r["t"] - r["lr"], 9999), r["lock"], r["wall"], "; ".join(r["n"])[:80]))
+        r = R[i]; print("   %-11s turn %5.1f deg  eye %4.0f  Aya %4.0f  %-7s L+%-4d rel+%-4d lock %d wall %.2f  %s" % (r["mk"], d[0], d[1], math.dist(r["a"], R[i - 1]["a"]), r["s"], min(r["t"] - r["lp"], 9999), min(r["t"] - r["lr"], 9999), r["lock"], r["wall"], "; ".join(r["n"])[:80]))
