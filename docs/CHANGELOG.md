@@ -3,6 +3,15 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.31 - 2026-12-25
+
+- the camera no longer jumps to aya's legs or under the floor every time you aim with a handgun
+  (modern and centred camera). thanks #31
+- quick taps of L don't make the camera jump on the way back anymore
+- classic camera: a short tap of L, or turning the camera right after aiming, no longer makes it jump
+
+if your game is already prepared there's no need to do it again
+
 ## 0.9.30 - 2026-12-22
 
 - "Prepare game" no longer fails on windows set to russian, arabic, japanese, greek or thai (one
