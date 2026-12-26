@@ -46,6 +46,8 @@ typedef struct {
     uint32_t stack_base, stack_size;   /* guest stack block (from the top of user memory) */
     int      deleted;            /* sceKernelDeleteThread'd: slot and stack can be reused */
     uint64_t cpu_us;             /* host time spent running this thread (SR_SCHEDSTAT) */
+    uint32_t late_us, late_n;    /* worst / number of >5 ms late wake-ups from a delay (SR_SCHEDSTAT) */
+    uint32_t late_nid;           /* the system call that ran just before the worst one */
     CpuState saved;              /* register file while not running */
 } TCB;
 
@@ -529,6 +531,23 @@ void sched_preempt(void) {
     }
 }
 
+/* The same for a thread whose delay ran out while the current one was inside a long system call
+ * (display lists). Delays are otherwise looked at when the timeslice ends, and that counts the
+ * game's own code only: a thread that mostly feeds lists goes on for much of a frame, and the
+ * sound thread comes too late for its next buffer (#32). */
+void sched_preempt_due(void) {
+    if (s_cur < 0 || s_pace_on <= 0) return;
+    TCB *cur = &s_tcb[s_cur];
+    vtime_refresh();
+    for (int i = 0; i < s_ntcb; i++) {
+        if (s_tcb[i].state != TH_WAIT_DELAY || s_tcb[i].wake > s_vtime_us || s_tcb[i].priority >= cur->priority) continue;
+        memcpy(&cur->saved, s_cpu, sizeof(CpuState));
+        cur->state = TH_READY;
+        switch_to_scheduler();
+        return;
+    }
+}
+
 void sched_delay_current(uint32_t usec) {
     if (s_cur < 0) return;
     TCB *t = &s_tcb[s_cur];
@@ -731,6 +750,8 @@ static void sched_stat_tick(void) {
     for (int i = 0; i < s_ntcb; i++) {
         const uint64_t d = s_tcb[i].cpu_us - cpu0[i];
         if (d >= 1000) fprintf(stderr, " 0x%x(p%d):%.0f", s_tcb[i].uid, s_tcb[i].priority, d / 1000.0);
+        if (s_tcb[i].late_us > 5000) fprintf(stderr, "[late max %u ms, %u over 5, nid %08x]", s_tcb[i].late_us / 1000, s_tcb[i].late_n, s_tcb[i].late_nid);
+        s_tcb[i].late_us = s_tcb[i].late_n = 0;
         cpu0[i] = s_tcb[i].cpu_us;
     }
     fputc('\n', stderr);
@@ -811,6 +832,13 @@ void sched_run(uint32_t entry, uint32_t arglen, uint32_t argp) {
             t->fiber = CreateFiberEx((SIZE_T)1 << 18, (SIZE_T)64 << 20, 0, fiber_proc, t);
         }
         const uint64_t run0 = qpc_us();
+        if (t->wake && t->wake < run0) {   /* due earlier: something else held the CPU */
+            extern uint32_t sr_last_nid;
+            const uint32_t late = (uint32_t)(run0 - t->wake);
+            if (late > 5000) t->late_n++;
+            if (late > t->late_us) { t->late_us = late; t->late_nid = sr_last_nid; }
+        }
+        t->wake = 0;
         s_run0 = run0;
         SwitchToFiber(t->fiber);           /* run until it yields/blocks/exits */
         t->cpu_us += qpc_us() - run0;
