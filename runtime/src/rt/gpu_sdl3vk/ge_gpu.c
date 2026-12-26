@@ -2230,15 +2230,27 @@ static void mul44(const float *a, const float *b, float *o) {
             o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
 }
 
-/* The camera most draws of a frame use (its proj*view). */
+/* The HUD and the menus are drawn as 3D with an orthographic camera (480 x 272 units): clip w
+ * doesn't depend on the position. They are not moved in the in-between frame. Their pieces share
+ * keys (icons, frame corners, letters from one texture) and jump by more than their own size, so
+ * the matching paired neighbours, and the text, matched by nothing, stayed where it was: the
+ * weapon wheel came apart in the frame it slides in or out, the crosshair's dot sat on its ring
+ * (issue #15). The game's own 30 steps a second for all of it keeps every panel in one piece.
+ * SR_FIHUD=1: moved as before (tests). */
+static int fi_flat(const float *pv) {
+    static int old = -1; if (old < 0) old = getenv("SR_FIHUD") ? 1 : 0;
+    return !old && pv[3] == 0.0f && pv[7] == 0.0f && pv[11] == 0.0f;
+}
+/* The camera most draws of a frame use (its proj*view); the HUD's only when there is no other. */
 static const float *fi_main_pv(const FiFrame *f) {
     int best = -1, bestn = 0;
     const int lim = f->nd < 64 ? f->nd : 64;          /* candidates from the first draws */
     for (int i = 0; i < lim; i++) {
+        if (best >= 0 && fi_flat(f->d[i].pv)) continue;
         int n = 0;
         for (int j = 0; j < f->nd; j += (f->nd > 512 ? 4 : 1))
             if (!memcmp(f->d[j].pv, f->d[i].pv, sizeof(f->d[i].pv))) n++;
-        if (n > bestn) { bestn = n; best = i; }
+        if (n > bestn || fi_flat(f->d[best].pv)) { bestn = n; best = i; }
     }
     return best >= 0 ? f->d[best].pv : NULL;
 }
@@ -2339,6 +2351,7 @@ static int fi_replay(Target *disp, float t) {
         const FiDraw *x = &cur->d[i];
         PushVS *v = &s_fi_vs[i];
         memset(v, 0, sizeof(*v));
+        if (fi_flat(x->pv)) { s_fi_stat[0][2]++; continue; }   /* HUD, menus: drawn as is */
         const int j = fi_match(prev, cur, x);
         float R[16];
         int have = 0;
