@@ -1458,11 +1458,24 @@ static void barrier(VkCommandBuffer cmd, VkImage img,
 /* Common present: blit `src` (already TRANSFER_SRC_OPTIMAL; srcw x srch source region)
  * onto the swapchain with aspect-correct letterboxing. upload!=NULL additionally
  * records the staging->s_fbimg copy first (the CPU framebuffer path). */
+/* The last present's command buffer, semaphore and staging data are free again once the GPU is done
+ * with it. Waiting for that before the next present, not right after submitting, lets the game thread
+ * work while the GPU draws: with the wait at the end every frame cost the CPU's time plus the
+ * GPU's, twice with 60 fps on, and a slower PC fell behind in fights (#32). */
+static int s_present_busy = 0;
+static void present_wait(void) {
+    if (!s_present_busy) return;
+    vkWaitForFences(s_dev, 1, &s_fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(s_dev, 1, &s_fence);
+    s_present_busy = 0;
+}
+
 static int present_common(VkImage src, int srcw, int srch, int do_upload) {
     int quit = 0;
     poll_input(&quit);
     if (quit) return 0;
     sr_report_present();
+    present_wait();
 
     for (int attempt = 0; attempt < 2; attempt++) {
         uint32_t idx = 0;
@@ -1585,9 +1598,8 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
         pi.pImageIndices = &idx;
         VkResult pr = vkQueuePresentKHR(s_queue, &pi);
 
-        vkWaitForFences(s_dev, 1, &s_fence, VK_TRUE, UINT64_MAX);
-        vkResetFences(s_dev, 1, &s_fence);
-        shot_save();
+        s_present_busy = 1;
+        if (s_shot_pending) { present_wait(); shot_save(); }   /* the screenshot reads the copy now */
         /* SR_PACELOG=1: every 5 s, how many frames reached the screen and how evenly */
         {
             static int on = -1;
@@ -1617,6 +1629,7 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
 }
 
 int sdl3vk_present_rgba(const uint32_t *px) {
+    present_wait();                        /* the last upload may still be read from here */
     memcpy(s_staging_map, px, PSP_W * PSP_H * 4);
     return present_common(s_fbimg, PSP_W, PSP_H, 1);
 }

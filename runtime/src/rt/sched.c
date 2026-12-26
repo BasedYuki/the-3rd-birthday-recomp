@@ -227,6 +227,10 @@ static void sleep_until_us(uint64_t target_us) {
  * frame interpolation drops its in-between frames while this is high (gui.c). */
 static float s_late_avg = 0.0f;
 float sched_late_fraction(void) { return s_late_avg; }
+/* How long the game thread works per vblank (everything but the scheduler's sleeps), ms, about a
+ * second's average: tells whether there is room for the in-between frames again (gui.c). */
+static float s_busy_avg = 0.0f;
+float sched_busy_ms(void) { return s_busy_avg; }
 
 static void vblank_pace(void) {
     pace_setup();
@@ -236,6 +240,12 @@ static void vblank_pace(void) {
     {
         const double late_ms = ((double)now.QuadPart - s_vbl_next) * 1000.0 / (double)s_qfreq.QuadPart;
         s_late_avg += ((late_ms > 4.0 ? 1.0f : 0.0f) - s_late_avg) * (1.0f / 60.0f);
+        static uint64_t t_last = 0, idle_last = 0;
+        const uint64_t t = qpc_us();
+        float ms = (float)((t - t_last) - (s_idle_us - idle_last)) / 1000.0f;
+        if (ms > 50.0f) ms = 50.0f;        /* a load or the Esc menu is not a slow frame */
+        if (t_last) s_busy_avg += (ms - s_busy_avg) * (1.0f / 60.0f);
+        t_last = t; idle_last = s_idle_us;
     }
     if (s_vbl_next > (double)now.QuadPart) {
         const uint64_t t0 = qpc_us();
@@ -776,8 +786,9 @@ void sched_run(uint32_t entry, uint32_t arglen, uint32_t argp) {
 
     static const char *stn[] = {"DORMANT", "READY", "RUNNING", "WAIT_DELAY", "WAIT_OBJ"};
     unsigned long long iters = 0;
+    const int dump = getenv("SCHED_DUMP") != NULL;   /* read once: this loop runs thousands of times a second */
     for (;;) {
-        if (getenv("SCHED_DUMP") && (++iters % 400000) == 0) {
+        if (dump && (++iters % 400000) == 0) {
             fprintf(stderr, "--- sched dump (tick=%llu) ---\n", (unsigned long long)s_tick);
             for (int i = 0; i < s_ntcb; i++)
                 fprintf(stderr, "  uid 0x%x entry 0x%08x %s prio %d wait_obj 0x%x\n",
