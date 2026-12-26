@@ -1481,12 +1481,14 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
         uint32_t idx = 0;
         VkResult ar = vkAcquireNextImageKHR(s_dev, s_swap, UINT64_MAX, s_sem_acq,
                                             VK_NULL_HANDLE, &idx);
-        if (ar == VK_ERROR_OUT_OF_DATE_KHR || ar == VK_SUBOPTIMAL_KHR) {
+        if (ar == VK_ERROR_OUT_OF_DATE_KHR) {
             vkDeviceWaitIdle(s_dev);
             if (!create_swapchain()) return 1;   /* minimized: drop the frame, stay alive */
             continue;
         }
-        if (ar != VK_SUCCESS) return 1;
+        /* suboptimal (window resized): this image is ours and s_sem_acq is signaled, so it is shown;
+         * the swapchain is made anew after the present */
+        if (ar != VK_SUCCESS && ar != VK_SUBOPTIMAL_KHR) return 1;
 
         VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
