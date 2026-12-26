@@ -1450,7 +1450,10 @@ void sr_ctrl_sample(void) {
     { extern void ctrlsrv_apply(uint32_t *, uint8_t *, uint8_t *); ctrlsrv_apply(&s_ctrl_ring[s_ctrl_w].btn, &lx, &ly); }
     {   /* twin-stick camera: turn Aya toward the camera before an aim (twinstick.c) */
         extern void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly);
+        extern void sr_report_pad(uint32_t, uint8_t, uint8_t, uint32_t, uint8_t, uint8_t);
+        const uint32_t raw = s_ctrl_ring[s_ctrl_w].btn; const uint8_t rawx = lx, rawy = ly;
         sr_twinstick_filter(&s_ctrl_ring[s_ctrl_w].btn, &lx, &ly);
+        sr_report_pad(raw, rawx, rawy, s_ctrl_ring[s_ctrl_w].btn, lx, ly);   /* for bug reports (report.c) */
     }
     s_ctrl_ring[s_ctrl_w].lx = lx;
     s_ctrl_ring[s_ctrl_w].ly = ly;

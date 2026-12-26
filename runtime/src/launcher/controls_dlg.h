@@ -18,6 +18,7 @@ static const struct { const char *id, *label, *def; } k_ctl[] = {
     { "camera_up", "Camera up", "I,  | " }, { "camera_down", "Camera down", "K,  | " },
     { "camera_left", "Camera left", "J,  | " }, { "camera_right", "Camera right", "L,  | " },
     { "camera_reset", "Camera behind Aya", "O,  | rightstick" },
+    { "bug_report", "Save bug report", "F9,  | " },
 };
 enum { NCTL = sizeof(k_ctl) / sizeof(k_ctl[0]) };
 /* controller buttons: SDL's name in controls.cfg, the name shown (Xbox layout, as in the game) */

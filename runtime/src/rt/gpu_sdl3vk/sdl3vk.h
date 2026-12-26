@@ -66,6 +66,9 @@ void sdl3vk_bind_capture(int action, int slot);   /* the next key / pad button p
 int  sdl3vk_bind_capturing(void);
 void sdl3vk_bind_clear(int action, int slot);
 void sdl3vk_bind_reset(void);
+int  sdl3vk_bind_report(void);                     /* the "Save bug report" action */
+/* Graphics card, driver, window and controller as text lines (bug reports, report.c). */
+void sdl3vk_report_info(char *out, int cap);
 int  sdl3vk_input_opt_count(void);                 /* mouse / keyboard options (Controls page) */
 void sdl3vk_input_opt_text(int i, char *out, int cap);
 void sdl3vk_input_opt_change(int i, int dir);

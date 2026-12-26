@@ -167,6 +167,19 @@ int sr_audio_block_frames(void) { return BLOCK_FRAMES; }
 /* How much more this channel keeps queued after gaps (frames, see s_extra). */
 int sr_audio_extra_lead(int ch) { return s_extra[ch & 7]; }
 
+/* Gaps and dry runs since the start, and the longest extra lead now (bug reports, report.c). */
+static unsigned s_all_gaps, s_all_dry;    /* up to the last report below */
+void sr_audio_totals(unsigned *gaps, unsigned *dry, int *lead_ms) {
+    *gaps = s_all_gaps; *dry = s_all_dry; *lead_ms = 0;
+    if (!s_ok) return;
+    int ex = 0;
+    EnterCriticalSection(&s_lock);
+    for (int c = 0; c < 8; c++) { *gaps += s_gaps[c]; if (s_extra[c] > ex) ex = s_extra[c]; }
+    *dry += s_dry;
+    LeaveCriticalSection(&s_lock);
+    *lead_ms = ex * 1000 / 44100;
+}
+
 /* run.txt, every 5 s with the scheduler stats: gaps since the last report (nothing when none). */
 void sr_audio_report(void) {
     if (!s_ok) return;
@@ -174,6 +187,7 @@ void sr_audio_report(void) {
     EnterCriticalSection(&s_lock);
     for (int c = 0; c < 8; c++) { g += s_gaps[c]; s_gaps[c] = 0; if (s_extra[c] > ex) ex = s_extra[c]; }
     const unsigned dry = s_dry; s_dry = 0;
+    s_all_gaps += g; s_all_dry += dry;
     LeaveCriticalSection(&s_lock);
     /* the game's speed over the same time: gaps with the game well under 100% are the PC not
      * keeping up (no buffer fixes that), gaps at full speed are short hitches */

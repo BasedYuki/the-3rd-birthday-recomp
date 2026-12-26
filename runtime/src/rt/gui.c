@@ -461,7 +461,7 @@ static void cheats_run(uint32_t fbaddr, int fmt, uint32_t stride) {
 }
 
 static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
-    enum { M_RESUME = 1, M_CONTROLS, M_CHEATS, M_CAMSTYLE, M_FREEAIM, M_ANALOG, M_SPEED, M_SPEEDY, M_INVX, M_INVY, M_RECENTER, M_RES, M_WIDE, M_FPS, M_SHOWFPS, M_GLOW, M_TEXFILT, M_UIFILT, M_UPSCALE, M_PROMPTS, M_INTRO, M_UPDATE, M_FULL, M_SHOT, M_QUIT, M_COUNT };
+    enum { M_RESUME = 1, M_CONTROLS, M_CHEATS, M_CAMSTYLE, M_FREEAIM, M_ANALOG, M_SPEED, M_SPEEDY, M_INVX, M_INVY, M_RECENTER, M_RES, M_WIDE, M_FPS, M_SHOWFPS, M_GLOW, M_TEXFILT, M_UIFILT, M_UPSCALE, M_PROMPTS, M_INTRO, M_UPDATE, M_FULL, M_SHOT, M_REPORT, M_QUIT, M_COUNT };
     int sel = M_RESUME;
     const int active_scale = sdl3vk_render_scale();
     static int boot_cfg = -1;                      /* render_scale setting the game started with */
@@ -507,6 +507,9 @@ static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
         snprintf(buf[M_UPDATE], 96, "Check for updates at start:  %s", sdl3vk_cfg_get("update_check", 1) ? "On" : "Off");
         snprintf(buf[M_FULL], 96, "Fullscreen:  %s", sdl3vk_fullscreen() ? "On" : "Off");
         snprintf(buf[M_SHOT], 96, "Save screenshot  (F12)");
+        {   char k[2][32]; sdl3vk_bind_text(sdl3vk_bind_report(), 0, k[0], 32); sdl3vk_bind_text(sdl3vk_bind_report(), 1, k[1], 32);
+            const char *key = k[0][0] ? k[0] : k[1];
+            snprintf(buf[M_REPORT], 96, key[0] ? "Save bug report  (%s)" : "Save bug report", key); }
         snprintf(buf[M_QUIT], 96, "Quit game");
         for (int i = 0; i < M_COUNT; i++) lines[i] = buf[i];
         snprintf(buf[M_COUNT], 96, "Esc / B: back     Enter / A: select     Left / Right: change");
@@ -581,6 +584,7 @@ static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
             }
             case M_FULL: sdl3vk_set_fullscreen(!sdl3vk_fullscreen()); break;
             case M_SHOT: if (ev & SDL3VK_MENU_OK) sdl3vk_request_screenshot(); break;
+            case M_REPORT: if (ev & SDL3VK_MENU_OK) { extern void sr_report_request(void); sr_report_request(); } break;
             case M_QUIT: if (ev & SDL3VK_MENU_OK) { sdl3vk_shutdown(); _Exit(0); } break;
             default: break;
             }
@@ -674,6 +678,7 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
 #ifdef SR_SDL3VK
     { extern float g_ge_ws; if (s_sdl3) g_ge_ws = sdl3vk_widescreen_factor(); }   /* next frame's squeeze */
     if (s_sdl3) sdl3vk_fps_game_frame();
+    { extern void sr_report_game_frame(void); sr_report_game_frame(); }
     { extern uint32_t g_ge_skip_glow, g_ge_glow_buf; g_ge_skip_glow = (s_sdl3 && !sdl3vk_glow()) ? ADDR_GLOW_BUFFER : 0;
       g_ge_glow_buf = ADDR_GLOW_BUFFER; }
     if (s_sdl3) {
