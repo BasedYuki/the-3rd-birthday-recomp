@@ -128,7 +128,10 @@ static float s_aim_look = 0.0f;                      /* where the view looked wh
 static int s_aim_active = 0;                         /* free aim sets Aya's facing */
 static int s_aim_moved = 0;                          /* the mouse / right stick moved the aim (this L press) */
 static float s_aim_turned = 0.0f;                   /* how far they turned it (radians, this L press) */
-#define LOCK_BREAK 0.06f                             /* turn that drops the game's lock-on (radians) */
+#define LOCK_BREAK 0.06f                             /* turn that drops the game's lock-on (radians) ... */
+#define LOCK_BREAK_TC 0.5f                           /* ... within about this many seconds */
+#define AIM_CARRY  24                                /* pad reads a camera turn may run on into the aim */
+static int s_aim_carry = 0;                          /* ... which is not aiming by hand yet */
 static int s_aim_stick = 0;                          /* this aim ignores free aim: feed the stick instead */
 static float s_aim_yaw = 0.0f;                       /* the facing it sets (radians, look convention) */
 static float s_aim_pitch = 0.0f;                     /* and the aim's elevation (radians, up > 0) */
@@ -278,7 +281,13 @@ void sr_twinstick_tick(void) {
             const float dyaw = -myaw - rx * YAW_RATE * s_speed * dt, dpitch = -mpitch - ry * PITCH_RATE * s_speed_y * dt;
             /* A lock-on is only dropped by a real turn: any mouse count dropped it before, and a
              * mouse always twitches a little when L is pressed, so it seemed not to lock (#31). */
-            s_aim_turned += fabsf(dyaw) + fabsf(dpitch);
+            /* It has to come at once: a drifting stick or a twitching mouse added up over a long hold.
+             * And L is mostly pressed while still turning the camera after a moving enemy: that turn
+             * dropped the lock in its first frame, so flying ones seemed never to lock (#31). */
+            const float turn = fabsf(dyaw) + fabsf(dpitch);
+            if (turn < 0.002f || s_ticks - s_l_tick > AIM_CARRY) s_aim_carry = 0;
+            s_aim_turned *= expf(-dt / LOCK_BREAK_TC);
+            if (!(s_aim_carry && locked_on())) s_aim_turned += turn;
             if (s_aim_turned > LOCK_BREAK) s_aim_moved = 1;
             s_aim_yaw += dyaw;
             s_aim_pitch += dpitch;
@@ -393,6 +402,19 @@ static void aim_release(void) {
     fprintf(stderr, "twinstick: free aim released (Aya faces %.2f)\n", s_aim_yaw);
     if (!s_aya) return;
     for (uint32_t o = 0x13a0; o <= 0x13b0; o += 0x10) { wrf(s_aya + o, sinf(s_aim_yaw)); wrf(s_aya + o + 4, 0.0f); wrf(s_aya + o + 8, cosf(s_aim_yaw)); }
+}
+
+/* While L is held without a target the game looks for one every frame (0x08992DB8). Free aim dropped
+ * the lock each frame and the game had it back in the next: Aya's body turned with the stick, but the
+ * aim point and the aim camera stayed on the enemy, she fired past everything, and after half a
+ * second aim_check took the aim for a scope and gave it back to the stick (#31, any enemy around).
+ * The game only takes enemies less than this angle above or below her (80 degrees); while the player
+ * aims by hand the angle is next to nothing, so it finds none. */
+#define LOCK_ELEV_ADDR 0x08C337F4u
+#define LOCK_ELEV      1.39626336f
+static void lock_search(int on) {
+    const float v = rdf(LOCK_ELEV_ADDR);
+    if (on ? v == 1e-6f : fabsf(v - LOCK_ELEV) < 1e-4f) wrf(LOCK_ELEV_ADDR, on ? LOCK_ELEV : 1e-6f);
 }
 
 /* Aim along the camera: L aims wherever Aya faces, and turning the camera doesn't turn her.
@@ -538,7 +560,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
          * hand the view to the game's camera too (eased in, update_special), and stop turning her
          * to our view for an aim that never starts (issue #26: she snapped to the camera's way). */
         if ((*btn & 0x0100u) && !s_aiming) {          /* pressed; known no-aim place: at once */
-            s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0;
+            s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0; s_aim_carry = 1;
             { extern void ge_skin_watch(int); ge_skin_watch(20); }
             if (s_noaim_area) s_aim_pending = 0;
             s_press_face_ok = aya_live();
@@ -580,6 +602,8 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     }
     if (s_aiming && !(*btn & 0x0100u)) s_rel_tick = s_ticks;
     s_aiming = (*btn & 0x0100u) != 0;
+    const int by_hand = s_free_aim && s_aiming && s_aim_moved && !s_aim_stick;
+    lock_search(!by_hand);
 }
 
 /* Rotate the eye of the camera object at base (eye +0x10, target +0x20) around its target by
@@ -1116,6 +1140,37 @@ static void ws_cam_follow(float want) {
     }
 }
 
+/* SR_LOCKLOG=1: the game's lock-on, once a frame: its state, the camera it picks an enemy with
+ * (Aya + 0x168c), the view, the aim; and every enemy it may pick when the lock changes. */
+static void lock_log_node(uint32_t n, const float *e, float cy, int depth) {
+    if (depth > 40 || n < 0x08800000u || n >= 0x0A000000u - 0x40u) return;
+    const uint32_t p = MEM_R32(n + 0x14u);
+    if (p >= 0x08800000u && p < 0x0A000000u - 16u) {
+        const float x = rdf(p) - e[0], y = rdf(p + 4) - e[1], z = rdf(p + 8) - e[2], h = sqrtf(x * x + z * z);
+        fprintf(stderr, "locklog:   enemy %x flags %x at %.0f %.0f %.0f: %.0f away, up %.2f, camera off %.2f, view off %.2f\n", MEM_R32(n + 0x10u), MEM_R32(n + 0x18u),
+                rdf(p), rdf(p + 4), rdf(p + 8), h, atan2f(y, h), wrap_pi(atan2f(x, z) - cy), wrap_pi(atan2f(x, z) - s_view_look));
+    }
+    lock_log_node(MEM_R32(n + 8u), e, cy, depth + 1); lock_log_node(MEM_R32(n + 12u), e, cy, depth + 1);
+}
+static void lock_log(void) {
+    static int on = -1; if (on < 0) on = getenv("SR_LOCKLOG") ? 1 : 0;
+    if (!on || !s_aya) return;
+    const uint32_t c = MEM_R32(s_aya + 0x168cu), lock = MEM_R32(s_aya + 0x434u);
+    static uint32_t plock = 0xFFFFFFFFu; static int pf = 0;
+    const int first = MEM_R8(s_aya + 0x1621u);
+    if (c < 0x08800000u || c >= 0x0A000000u - 0x60u) return;
+    const float e[3] = { rdf(c + 0x10), rdf(c + 0x14), rdf(c + 0x18) }, a = atan2f(rdf(c + 0x20) - e[0], rdf(c + 0x28) - e[2]);
+    static unsigned n = 0; n++;                      /* frames: the pad reads stand still with the camera off */
+    fprintf(stderr, "locklog: n %u tick %u L+%u lock %x sel %d flag %x cam %x/%x yaw %.3f view %.3f aim %.3f %.3f face %.3f point %.0f %.0f %.0f gun %.0f %.0f %.0f moved %d keys %x\n", n, s_ticks,
+            s_ticks - s_l_tick, lock, first, MEM_R32(s_aya + 0x1580u), c, MEM_R32(ADDR_CAMERA_PTR), a, s_view_look, atan2f(rdf(s_aya + 0x13a0), rdf(s_aya + 0x13a8)), rdf(s_aya + 0x13a4),
+            atan2f(rdf(s_aya + 0x40), rdf(s_aya + 0x48)), rdf(s_aya + 0x1340), rdf(s_aya + 0x1344), rdf(s_aya + 0x1348), rdf(s_aya + 0x2f0), rdf(s_aya + 0x2f4), rdf(s_aya + 0x2f8), s_aim_moved, MEM_R32(s_aya + 0xf80u));
+    if (lock != plock || (first && !pf)) {
+        const uint32_t m = MEM_R32(0x08C3C64Cu), end = m >= 0x08800000u && m < 0x0A000000u - 0x100u ? MEM_R32(m + 0xF8u) : 0;
+        if (end >= 0x08800000u && end < 0x0A000000u - 16u) lock_log_node(MEM_R32(end + 4u), e, a, 0);
+    }
+    plock = lock; pf = first;
+}
+
 int sr_func_hook(CpuState *s, uint32_t addr) {
     /* code mods (mods/<name>/, compiled in by scripts/build.sh) come first and may replace */
     { extern int sr_mods_hook(CpuState *s, uint32_t addr); if (sr_mods_hook(s, addr)) return 1; }
@@ -1141,6 +1196,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
         s_aya = s->r[4];
         if (getenv("SR_FACELOG")) fprintf(stderr, "face: Aya at 0x%08x\n", s_aya);
     }
+    if (addr == HOOK_PLAYER_POSE) lock_log();
     if (!s_on) return 0;
     switch (addr) {
     case HOOK_CAMERA_DERIVE:   /* a0 = camera object base (logic camera) */
