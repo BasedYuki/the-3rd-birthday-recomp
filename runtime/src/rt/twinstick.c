@@ -406,7 +406,8 @@ static void aim_release(void) {
  * Inside that band her heading is turned towards the stick's direction here, through her root
  * matrix (Aya +0x20 right, +0x40 forward rows), which the game reads her heading back from;
  * outside it the game turns her itself as before. */
-#define AM_BAND 0.65f      /* radians: about the game's own band, a little more */
+#define AM_BAND 0.70f      /* radians: the game's own band ends between 38 and 39 degrees; with 0.65 (37.2) a
+                            * turn of 38 fell between the two and did nothing */
 #define AM_STEP 0.09f      /* radians per pad sample (60 Hz) */
 static void analog_move(uint32_t btn, uint8_t lx, uint8_t ly) {
     if (!s_analog_move || !aya_live() || !s_view_look_ok || s_suspended || s_aiming) return;
@@ -486,8 +487,10 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     /* Aim with the right stick: while L reaches the game, the PSP's single analog stick moves
      * the aim with the weapons whose aim the game moves itself (sniper scope, grenade / egg
      * launcher; with the others it strafes). Without free aim, or when free aim found that the
-     * game doesn't follow it (aim_stick), the right stick and the mouse are fed to it. */
-    if ((*btn & 0x0100u) && gui_on() && (!s_free_aim || s_aim_stick) && aim_flag()) {
+     * game doesn't follow it (aim_stick), the right stick and the mouse are fed to it. Not while the
+     * left stick is pushed: replacing it stopped Aya in the middle of a strafe, for as long as the
+     * right stick was held (#31, #15). */
+    if ((*btn & 0x0100u) && gui_on() && (!s_free_aim || s_aim_stick) && aim_flag() && stick_idle) {
         float rx = 0.0f, ry = 0.0f;
         gui_rstick(&rx, &ry);
         if (s_inv_x) rx = -rx;

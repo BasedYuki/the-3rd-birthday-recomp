@@ -780,9 +780,14 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
         sdl3vk_analog(&s_lx, &s_ly);
         sdl3vk_rstick(&s_rx, &s_ry);
         s_pad_present = sdl3vk_pad_present();
-        if (s_input_block) {          /* after the menu: ignore input until everything is released */
-            if (s_buttons == 0 && s_lx > 88 && s_lx < 168 && s_ly > 88 && s_ly < 168) s_input_block = 0;
-            else { s_buttons = 0; s_lx = s_ly = 128; s_rx = s_ry = 0.0f; }
+        if (s_input_block) {          /* after the menu: a button held since then is ignored until it is let go */
+            /* Only those buttons: waiting for the left stick to be let go as well left Aya standing
+             * for as long as the player kept pushing it after closing the menu (#31). */
+            static uint32_t held = 0;
+            if (s_input_block == 1) { held = ~0u; s_input_block = 2; }
+            held &= s_buttons;
+            s_buttons &= ~held;
+            if (!held) s_input_block = 0;
         }
         goto pace;
     }
