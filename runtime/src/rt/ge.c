@@ -1387,6 +1387,7 @@ typedef struct { uint32_t k[6]; uint32_t va; int used, taken, nb; float bp[8][3]
 static SkinRec *s_skin[2];
 int g_ge_interp_on = 0;   /* gui.c: frame interpolation is on (else no tracking cost) */
 static int s_skin_cur = 0, s_skin_n = 0;
+static uint16_t s_skin_idx[2][SKIN_HASH / 2]; static int s_skin_ni[2];   /* records in use, to clear only those */
 /* SR_SKINSTAT: one line a frame: skinned draws, how many found last frame's, vertices, the
  * largest screen move (NDC) and the smallest previous w */
 static int s_skst_on = -1; static unsigned s_skst_d, s_skst_p, s_skst_v; static float s_skst_maxj, s_skst_minpw = 1e30f;
@@ -1447,7 +1448,8 @@ static const SkinRec *skin_track(const GeDrawInfo *d, const VFmt *vf) {
         if (!cur[i].used) { slot = &cur[i]; break; }
         k[5]++;
     }
-    memcpy(slot->k, k, sizeof(k)); slot->used = 1; s_skin_n++; slot->va = ge.vaddr;
+    memcpy(slot->k, k, sizeof(k)); slot->used = 1; slot->taken = 0; slot->va = ge.vaddr;
+    s_skin_idx[s_skin_cur][s_skin_n++] = (uint16_t)(slot - cur); s_skin_ni[s_skin_cur] = s_skin_n;
     memcpy(slot->bone, ge.bone, sizeof(slot->bone)); memcpy(slot->world, ge.world, sizeof(slot->world));
     memcpy(slot->view, ge.view, sizeof(slot->view)); memcpy(slot->proj, ge.proj, sizeof(slot->proj));
     slot->nb = vf->w_n < 1 ? 1 : vf->w_n > 8 ? 8 : vf->w_n;
@@ -1551,8 +1553,8 @@ void ge_interp_frame(void) {
         if (dump) { extern uint64_t sched_vblank_count(void); fprintf(stderr, "SKINFRAME f%u vb %llu ge %u\n", s_skin_fno, (unsigned long long)sched_vblank_count(), (unsigned)s_ge_frame); }
     }
     s_skin_cur ^= 1;
-    memset(s_skin[s_skin_cur], 0, SKIN_HASH * sizeof(SkinRec));
-    s_skin_n = 0;
+    for (int i = 0; i < s_skin_ni[s_skin_cur]; i++) s_skin[s_skin_cur][s_skin_idx[s_skin_cur][i]].used = 0;
+    s_skin_n = s_skin_ni[s_skin_cur] = 0;
     s_skin_prev = NULL;
 }
 
@@ -2029,6 +2031,31 @@ static void draw_info_emit(uint32_t op, const VFmt *vf) {
     s_gpu->draw_begin(&d);
 }
 
+/* Transformed vertices of the current triangle draw, found by their raw bytes. The game's meshes are
+ * plain triangle lists without indices, so a corner shared by several triangles comes as so many
+ * copies of the same vertex; transforming (and skinning, lighting) every copy was a quarter of the
+ * game thread's time in fights (#32). Same bytes and same GE state give the same result. */
+#define VC_N 256
+#define VC_WORDS 12                        /* longest vertex kept, 4-byte words */
+static struct { uint32_t gen, raw[VC_WORDS]; CVtx v; } s_vc[VC_N];
+static uint32_t s_vc_gen = 0;              /* one per draw: older entries don't count */
+static void vtx_cached(uint32_t a, const VFmt *vf, CVtx *o) {
+    const int n = vf->stride, nw = (n + 3) >> 2;
+    if (n <= 0 || nw > VC_WORDS || !sr_inrange(a) || !sr_inrange(a + (uint32_t)n - 1)) { transform_vtx_clip(a, vf, o); return; }
+    uint32_t raw[VC_WORDS], h = 0;
+    raw[nw - 1] = 0;
+    memcpy(raw, SR_HOST(a), (size_t)n);
+    for (int i = 0; i < nw; i++) { h = (h ^ raw[i]) * 0x9E3779B1u; h ^= h >> 15; }
+    h &= VC_N - 1;
+    int hit = s_vc[h].gen == s_vc_gen;
+    for (int i = 0; hit && i < nw; i++) hit = s_vc[h].raw[i] == raw[i];
+    if (!hit) {
+        transform_vtx_clip(a, vf, &s_vc[h].v);
+        memcpy(s_vc[h].raw, raw, (size_t)nw * 4); s_vc[h].gen = s_vc_gen;
+    }
+    *o = s_vc[h].v;
+}
+
 static void draw_prim(uint32_t op) {
     int type = (op >> 16) & 7;
     int count = op & 0xFFFF;
@@ -2377,15 +2404,16 @@ static void draw_prim(uint32_t op) {
                     roffx, roffy, ge.scis_x1, ge.scis_y1, ge.scis_x2, ge.scis_y2,
                     ge.world[9], ge.world[10], ge.world[11], ge.view[9], ge.view[10], ge.view[11]);
         }
+        s_vc_gen++;
         for (int i = 2; i < count; i++) {
             int i0, i1, i2;
             if      (type == 3) { if (i%3!=2) continue; i0=i-2; i1=i-1; i2=i; }
             else if (type == 4) { i0=i-2; i1=i-1; i2=i; }
             else                { i0=0;   i1=i-1; i2=i; }
             CVtx cv[3], cl[4];
-            transform_vtx_clip(prim_vtx_addr(vbase,ibase,idxfmt,i0,vf.stride),&vf,&cv[0]);
-            transform_vtx_clip(prim_vtx_addr(vbase,ibase,idxfmt,i1,vf.stride),&vf,&cv[1]);
-            transform_vtx_clip(prim_vtx_addr(vbase,ibase,idxfmt,i2,vf.stride),&vf,&cv[2]);
+            vtx_cached(prim_vtx_addr(vbase,ibase,idxfmt,i0,vf.stride),&vf,&cv[0]);
+            vtx_cached(prim_vtx_addr(vbase,ibase,idxfmt,i1,vf.stride),&vf,&cv[1]);
+            vtx_cached(prim_vtx_addr(vbase,ibase,idxfmt,i2,vf.stride),&vf,&cv[2]);
 
             /* Culling via submission order (PPSSPP TransformUnit::SendTriangle): the
              * rasterizer keeps only positive-winding triangles, so cull mode 0 (CW front)
