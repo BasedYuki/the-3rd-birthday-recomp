@@ -486,8 +486,10 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     /* Aim with the right stick: while L reaches the game, the PSP's single analog stick moves
      * the aim with the weapons whose aim the game moves itself (sniper scope, grenade / egg
      * launcher; with the others it strafes). Without free aim, or when free aim found that the
-     * game doesn't follow it (aim_stick), the right stick and the mouse are fed to it. */
-    if ((*btn & 0x0100u) && gui_on() && (!s_free_aim || s_aim_stick) && aim_flag()) {
+     * game doesn't follow it (aim_stick), the right stick and the mouse are fed to it. Not while the
+     * left stick is pushed: replacing it stopped Aya in the middle of a strafe, for as long as the
+     * right stick was held (#31, #15). */
+    if ((*btn & 0x0100u) && gui_on() && (!s_free_aim || s_aim_stick) && aim_flag() && stick_idle) {
         float rx = 0.0f, ry = 0.0f;
         gui_rstick(&rx, &ry);
         if (s_inv_x) rx = -rx;

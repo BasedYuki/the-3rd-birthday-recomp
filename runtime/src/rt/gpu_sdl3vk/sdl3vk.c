@@ -148,6 +148,21 @@ static void stick_deadzone(float *x, float *y, float dz) {
     const float sc = (mag >= 1.0f ? 1.0f : (mag - dz) / (1.0f - dz)) / mag;
     *x *= sc; *y *= sc;
 }
+/* The left stick also gets an outer edge. The game runs only at (nearly) full deflection, 126 of
+ * 127, and walks at a fifth of that speed below it, so a stick whose gate reaches 0.97 in some
+ * direction (they are rarely a perfect circle, worn or off-centre ones less so) could not run
+ * that way at all, and one held right at the line kept dropping out of the run (issues #31, #20).
+ * Full from FULL_IN of the way on, and it stays full until it is back under FULL_OUT. */
+#define FULL_IN  0.85f
+#define FULL_OUT 0.77f
+static void left_stick_range(float *x, float *y, float dz) {
+    static int full = 0;
+    const float mag = sqrtf(*x * *x + *y * *y);   /* dz is 0.60 at most */
+    full = mag > dz && mag >= (full ? FULL_OUT : FULL_IN);
+    if (mag <= dz) { *x = *y = 0.0f; return; }
+    const float sc = (full ? 1.0f : (mag - dz) / (FULL_IN - dz)) / mag;
+    *x *= sc; *y *= sc;
+}
 static float s_mouse_sens = 1.0f;
 static int   s_mouse_cap = 0;                   /* captured (relative mode) */
 static float s_mdx = 0.0f, s_mdy = 0.0f;        /* motion since the camera last read it */
@@ -1245,6 +1260,12 @@ static void poll_input(int *quit) {
         case SDL_EVENT_GAMEPAD_REMOVED:
             if (s_pad && SDL_GetGamepadID(s_pad) == ev.gdevice.which) {
                 SDL_CloseGamepad(s_pad); s_pad = NULL;
+                /* Another one still there: a pad that reconnects can show up before its old self is
+                 * gone, and its ADDED event was passed over above. */
+                int npads = 0;
+                SDL_JoystickID *ids = SDL_GetGamepads(&npads);
+                if (ids && npads > 0) s_pad = SDL_OpenGamepad(ids[0]);
+                SDL_free(ids);
             }
             break;
         default: break;
@@ -1312,10 +1333,11 @@ static void poll_input(int *quit) {
             if (SDL_GetGamepadButton(s_pad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER))  b |= 0x0100;
             if (SDL_GetGamepadButton(s_pad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER)) b |= 0x0200;
         }
-        /* both sticks: radial deadzone (left_stick_deadzone / right_stick_deadzone), rescaled */
+        /* both sticks: radial deadzone (left_stick_deadzone / right_stick_deadzone), rescaled; the left one
+         * counts as full a little before its edge */
         float px = SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFTX) / 32767.0f;
         float py = SDL_GetGamepadAxis(s_pad, SDL_GAMEPAD_AXIS_LEFTY) / 32767.0f;
-        stick_deadzone(&px, &py, s_dz_l);
+        left_stick_range(&px, &py, s_dz_l);
         if (px != 0.0f || py != 0.0f) {                  /* the pad's stick wins over the keys */
             const int ix = (int)lrintf(128.0f + px * 127.0f), iy = (int)lrintf(128.0f + py * 127.0f);
             lx = (uint8_t)(ix < 0 ? 0 : ix > 255 ? 255 : ix);

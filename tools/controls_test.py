@@ -118,8 +118,9 @@ def main():
             g._cmd(f"vaxis {ax} 0"); time.sleep(0.3); _, pos = log_since(errp, pos)
             ok = any(abs(int(x) - exp[0]) <= 2 and abs(int(y) - exp[1]) <= 2 for x, y in st)
             check(f"pad left stick axis{ax}={val} -> {exp}", ok, f"seen {st[-3:]}")
-        # -- stick deadzone (left_stick_deadzone, default 0.20): radial, rescaled past it
-        for val, exp, label in ((5000, 128, "inside the deadzone -> centre"), (9000, 139, "just past it -> small, no jump")):
+        # -- stick deadzone (left_stick_deadzone, default 0.20): radial, rescaled past it up to 0.85
+        for val, exp, label in ((5000, 128, "inside the deadzone -> centre"), (9000, 143, "just past it -> small, no jump"),
+                                (28500, 255, "a stick that only reaches 87% -> full (the game runs only there)")):
             g._cmd(f"vaxis 0 {val}"); time.sleep(0.3)
             t, pos = log_since(errp, pos)
             st = [int(x) for x, _ in re.findall(r"stick (\d+),(\d+)", t)] or [128]
