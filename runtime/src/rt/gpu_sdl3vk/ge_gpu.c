@@ -385,6 +385,7 @@ static VkCommandBuffer s_cmds[CMD_RING];
 static VkFence  s_fences[CMD_RING];
 static int      s_inflight[CMD_RING];
 static int      s_ci = 0;
+static uint64_t s_sub_n = 0;               /* submissions so far: number n used slot (n - 1) % CMD_RING */
 
 static int cmd_begin(void) {
     s_cmd = s_cmds[s_ci];
@@ -410,7 +411,15 @@ static int cmd_submit(void) {
     VKC(vkQueueSubmit(s_queue, 1, &si, s_fences[s_ci]));
     s_inflight[s_ci] = 1;
     s_ci = (s_ci + 1) % CMD_RING;
+    s_sub_n++;
     return 1;
+}
+
+/* Has the GPU finished submission n (and so everything before it)? */
+static int sub_done(uint64_t n) {
+    if (!n || s_sub_n - n >= CMD_RING) return 1;       /* its slot was used again: waited for */
+    const int i = (int)((n - 1) % CMD_RING);
+    return !s_inflight[i] || vkGetFenceStatus(s_dev, s_fences[i]) == VK_SUCCESS;
 }
 
 /* Wait until the GPU has finished everything submitted so far. */
@@ -975,6 +984,17 @@ static uint64_t fnv64(uint64_t h, const void *data, size_t n) {
     return h;
 }
 
+/* The same job, 8 bytes at a time, for the hashes that only live in memory (fnv64 also names texture
+ * pack files). Every textured state change hashes the palette and samples of the texture: ~3 KB. */
+static uint64_t mix64(uint64_t h, const void *data, size_t n) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (; n >= 8; p += 8, n -= 8) {
+        uint64_t w; memcpy(&w, p, 8);
+        h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32;
+    }
+    return n ? fnv64(h, p, n) : h;
+}
+
 static uint64_t tex_hash(void) {
     uint32_t bpp_num;
     switch (s_ge->tex_fmt) {
@@ -988,7 +1008,7 @@ static uint64_t tex_hash(void) {
     if (bytes > 4u << 20) bytes = 4u << 20;
     const uint8_t *p = (const uint8_t *)SR_HOST(s_ge->tex_addr);
     uint64_t h = 1469598103934665603ull;
-    h = fnv64(h, &bytes, sizeof(bytes));
+    h = mix64(h, &bytes, sizeof(bytes));
     /* VRAM textures are often drawn into by the CPU a little at a time (the boot "saves data
      * automatically" notice is text written into a mostly black 512x512 image): sparse samples
      * miss that and the stale first upload shows (black). Hash all of it, 8 bytes at a time. */
@@ -998,8 +1018,8 @@ static uint64_t tex_hash(void) {
         return h;
     }
     uint64_t step = bytes / 64; if (step < 16) step = 16;
-    for (uint64_t off = 0; off + 16 <= bytes; off += step) h = fnv64(h, p + off, 16);
-    if (bytes >= 16) h = fnv64(h, p + bytes - 16, 16);
+    for (uint64_t off = 0; off + 16 <= bytes; off += step) h = mix64(h, p + off, 16);
+    if (bytes >= 16) h = mix64(h, p + bytes - 16, 16);
     return h;
 }
 
@@ -1008,9 +1028,12 @@ static uint64_t tex_hash(void) {
  * many palettes in a single frame. Keyed without the CLUT those draws alias one cache
  * entry and ping-pong it — a full CPU decode + GPU upload + queue wait on EVERY draw. */
 static uint64_t clut_hash(void) {
-    uint64_t h = 1469598103934665603ull;
-    h = fnv64(h, s_ge->clutram, sizeof(s_ge->clutram));
-    h = fnv64(h, &s_ge->clut_fmt, sizeof(s_ge->clut_fmt));
+    static uint64_t h; static uint32_t gen, fmt; static int have = 0;
+    if (have && gen == s_ge->clut_gen && fmt == s_ge->clut_fmt) return h;   /* no palette load since */
+    h = 1469598103934665603ull;
+    h = mix64(h, s_ge->clutram, sizeof(s_ge->clutram));
+    h = mix64(h, &s_ge->clut_fmt, sizeof(s_ge->clut_fmt));
+    gen = s_ge->clut_gen; fmt = s_ge->clut_fmt; have = 1;
     return h;
 }
 
@@ -1758,13 +1781,37 @@ static void append(Batch *b, uint32_t first, uint32_t count) {
     s_batch[s_nbatch++] = *b;
 }
 
+/* Vertex ring between frames: start again at 0 once it is half full. The GPU may still be reading the
+ * last frames' vertices, so writing stops short of them (s_vlimit) instead of waiting here for the GPU
+ * to finish everything, which held the game up every few frames. */
+static uint32_t s_vlimit = MAX_VERTS;
+static struct { uint32_t v0, v1; uint64_t sub; } s_vfr[8]; static int s_vfr_i = 0;   /* the last frames' vertices */
+static uint32_t s_vfr_v0 = 0;
+static void vring_frame(void) {
+    if (s_nverts > s_vfr_v0) {
+        if (!sub_done(s_vfr[s_vfr_i].sub)) gpu_idle();     /* eight frames behind: never seen */
+        s_vfr[s_vfr_i].v0 = s_vfr_v0; s_vfr[s_vfr_i].v1 = s_nverts; s_vfr[s_vfr_i].sub = s_sub_n;
+        s_vfr_i = (s_vfr_i + 1) & 7;
+    }
+    if (s_nverts > MAX_VERTS / 2) s_nverts = 0;
+    s_vfr_v0 = s_nverts;
+    s_vlimit = MAX_VERTS;
+    for (int i = 0; i < 8; i++)
+        if (s_vfr[i].v1 > s_nverts && s_vfr[i].v0 < s_vlimit && !sub_done(s_vfr[i].sub)) s_vlimit = s_vfr[i].v0;
+}
+
 static void ensure_room(uint32_t verts) {
     if (s_nbatch >= MAX_BATCH - 1) submit_pending();
+    if (s_nverts + verts > s_vlimit && s_vlimit < MAX_VERTS) {   /* reached vertices the GPU may still need */
+        submit_pending();
+        gpu_idle();
+        s_vlimit = MAX_VERTS;
+    }
     if (s_nverts + verts > MAX_VERTS) {
         /* vertex ring full: submissions in flight may still read the start of the buffer */
         submit_pending();
         gpu_idle();
-        s_nverts = 0;
+        s_nverts = s_vfr_v0 = 0;
         fi_invalidate();                  /* this frame's earlier vertices are overwritten */
     }
 }
@@ -2515,10 +2562,7 @@ void *gegpu_interp_frame(uint32_t fbaddr, int fmt, float t) {
     s_fi_nops = 0; s_fi_nb = 0;
     memset(s_fi_seeded, 0, sizeof(s_fi_seeded));
     s_fi_draw = -1;
-    if (s_nverts > MAX_VERTS / 2) {        /* restart the vertex ring between frames, not inside one */
-        gpu_idle();
-        s_nverts = 0;
-    }
+    vring_frame();                         /* restart the vertex ring between frames, not inside one */
     s_fi_ok = 1;
     if (slot < 0) return NULL;
     Shadow *sh = &s_shadow[slot];
@@ -2570,6 +2614,7 @@ int gegpu_present(uint32_t fbaddr, int fmt, uint32_t stride) {
         if (tgt_live(&s_tgts[i]) && s_tgts[i].fba == fba) { t = &s_tgts[i]; break; }
     if (!t || !t->gpu_valid || (int)t->fmt != (fmt & 3)) { s_cnt_present_cpu++; return -1; }
     if (t == s_cur && s_nbatch) submit_pending();
+    if (!s_fi_on && !s_nbatch) vring_frame();   /* (with interpolation: gegpu_interp_frame) */
 
     static int safe = -1;
     if (safe < 0) { const char *sv = getenv("SR_GPU_SAFE"); safe = (sv && sv[0] && strcmp(sv, "0") != 0) ? 1 : 0; }

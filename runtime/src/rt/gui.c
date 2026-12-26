@@ -305,6 +305,13 @@ static void    *s_fi_img = NULL;
 static uint32_t s_fi_fb = 0, s_fi_stride = 0;
 static int      s_fi_fmt = 0;
 
+/* What an in-between frame costs the game thread (drawing it and showing it), ms, averaged. */
+static float  s_fi_cost = 0.0f, s_fi_cost_now = 0.0f;
+static double qpc_ms(void) {
+    LARGE_INTEGER c; QueryPerformanceCounter(&c);
+    return (double)c.QuadPart * 1000.0 / (double)s_freq.QuadPart;
+}
+
 static void fi_show_held(void) {
     int shown = 1;
     if (s_fi_phase == 1) shown = gegpu_present_interp(s_fi_img);
@@ -346,8 +353,11 @@ void gui_vblank(void) {
     }
     int shown;
     if (s_fi_phase == 1) {
+        const double t0 = qpc_ms();
         shown = gegpu_present_interp(s_fi_img);
         s_fi_phase = 2;
+        s_fi_cost_now += (float)(qpc_ms() - t0);
+        s_fi_cost += (s_fi_cost_now - s_fi_cost) * (1.0f / 30.0f);
     } else {
         shown = gegpu_present(s_fi_fb, s_fi_fmt, s_fi_stride);
         if (shown < 0) { convert_fb(s_fi_fb, s_fi_fmt, s_fi_stride); shown = sdl3vk_present_rgba(s_px); }
@@ -707,8 +717,9 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
              * the whole game down, sound included: show the game's own 30 fps for a while, then
              * try 60 again (waiting longer each time it fails, up to a minute). */
             static int drop = 0; static double retry_at = 0.0, hold = 4.0, calm_since = 0.0;
+            static float limit = 0.0f;
             {
-                extern float sched_late_fraction(void);
+                extern float sched_late_fraction(void), sched_busy_ms(void);
                 LARGE_INTEGER c; QueryPerformanceCounter(&c);
                 const double now_s = (double)c.QuadPart / (double)s_freq.QuadPart;
                 static int adapt = -1;                     /* SR_INTERP_ADAPT=0: never drop (tests) */
@@ -716,17 +727,29 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
                 const float late = adapt ? sched_late_fraction() : 0.0f;
                 if (!drop && late > 0.3f) {
                     drop = 1; retry_at = now_s + hold;
+                    limit = 2.0f * sched_busy_ms() * 0.8f;     /* a game frame's work, in-between frame included */
                     fprintf(stderr, "interp: falling behind (%.0f%% of vblanks late), 30 fps for %.0f s\n", late * 100.0f, hold);
                     if (hold < 60.0) hold *= 2.0;
                 } else if (drop && now_s >= retry_at && late < 0.05f) {
-                    drop = 0;
-                    fprintf(stderr, "interp: trying 60 fps again\n");
+                    /* Not while the fight that was too much is still going on, every try that fails is
+                     * a visible stutter (#32): the work now plus the in-between frame's must be well
+                     * below what failed. How much a PC manages depends on how the work falls on the
+                     * two vblanks, so there is no fixed limit; this one rises slowly (back to the load
+                     * that failed in about 45 s), one bad moment must not keep 60 fps off for good. */
+                    const float work = 2.0f * sched_busy_ms() + s_fi_cost;
+                    if (work > limit) { retry_at = now_s + 1.0; limit *= 1.005f; }
+                    else {
+                        drop = 0;
+                        fprintf(stderr, "interp: trying 60 fps again (%.1f ms of work a frame, limit %.1f)\n", work, limit);
+                    }
                 }
                 if (drop || late >= 0.02f) calm_since = 0.0;   /* 60 fps holding a minute: forget old failures */
                 else if (calm_since == 0.0) calm_since = now_s;
                 else if (now_s - calm_since > 60.0) hold = 4.0;
             }
+            const double t0 = qpc_ms();
             mid = gegpu_interp_frame(fbaddr, fmt, !drop && vb - last_flip == 2 ? 0.5f : -1.0f);
+            s_fi_cost_now = (float)(qpc_ms() - t0);
             { extern void ge_interp_frame(void); ge_interp_frame(); }   /* skinned-draw tables */
             last_flip = vb;
         }
