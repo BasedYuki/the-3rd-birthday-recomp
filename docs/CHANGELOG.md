@@ -3,6 +3,29 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.32 - 2026-12-26
+
+- the rest of the aim jolt: quick taps of L, and pressing L during or right after a dodge, don't
+  throw the camera for a frame anymore. thanks #31
+- moving the aim yourself with enemies around no longer makes aya shoot past everything, and the
+  lock-on doesn't drop from a tiny twitch anymore
+- aya runs in every direction now, also with controllers that don't quite reach the edge on
+  diagonals (running starts at 85% of the stick). thanks #31 #20
+- the stick works right away after closing the esc menu, and moving the camera while locked on
+  doesn't stop aya anymore
+- crackling sound in fights on slower pcs should be gone. thanks #32
+- fights need less cpu, and 60 fps doesn't keep flipping back and forth to 30 on slower pcs
+- the weapon wheel, crosshair and menus don't come apart at 60 fps anymore. thanks #15
+- new: press F9 (or esc menu > save bug report) when something goes wrong. it saves a screenshot,
+  the log, your settings and the last seconds of camera and input to a folder in bugreports.
+  nothing gets sent anywhere. thanks #15
+- the esc menu shows up in very small windows too
+
+not fixed yet: with several enemies around the game can lock onto one behind you, and the camera
+swings over fast
+
+if your game is already prepared there's no need to do it again
+
 ## 0.9.31 - 2026-12-25
 
 - the camera no longer jumps to aya's legs or under the floor every time you aim with a handgun
