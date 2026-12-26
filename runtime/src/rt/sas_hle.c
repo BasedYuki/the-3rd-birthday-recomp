@@ -484,6 +484,15 @@ static uint32_t mix_us(void) {
     return (uint32_t)(c < 1200 ? c : 1200);
 }
 
+/* The mix itself is done; this is the time the PSP's second CPU would have needed for it. While
+ * the sound is running low the thread doesn't wait: on a slow PC the wait hands the CPU to the
+ * game's main thread, which then keeps it for a good part of a frame (display lists), once per
+ * 512 samples -- the sound thread got 65% of the sound out with the game at 95% speed (#32). */
+static void mix_wait(void) {
+    extern int sr_audio_low(void);
+    if (!sr_audio_low()) sched_delay_current(mix_us());
+}
+
 /* ---- entry points (PPSSPP sceSas.cpp) ------------------------------------------------- */
 
 #define VOICE_OR_ERR(idx) if ((int)(idx) < 0 || (int)(idx) >= VOICES_MAX) return SAS_ERR_INVALID_VOICE; Voice *v = &s_v[(int)(idx)]
@@ -514,7 +523,7 @@ static uint32_t h_Init(CpuState *s) {
 static uint32_t h_Core(CpuState *s) {
     if (!sr_inrange(A1) || !s_grain) return SAS_ERR_INVALID_PARAMETER;
     sas_mix(A1, 0, 0, 0);
-    sched_delay_current(mix_us());
+    mix_wait();
     return 0;
 }
 
@@ -523,7 +532,7 @@ static uint32_t h_CoreWithMix(CpuState *s) {
     if (!sr_inrange(A1) || !s_grain) return SAS_ERR_INVALID_PARAMETER;
     if (s_outputMode == 1) return KERNEL_ERR_BAD_ARGUMENT;
     sas_mix(A1, A1, (int)A2, (int)A3);
-    sched_delay_current(mix_us());
+    mix_wait();
     return 0;
 }
 
