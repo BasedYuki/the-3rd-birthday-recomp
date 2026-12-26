@@ -1200,6 +1200,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             if (!s_suspended) { s_ae_live = 0; if (s_style) s_ae_on = 0; }
             else s_held = 0;
             view_shown(s->r[5]);
+            { extern void sr_report_view(uint32_t, uint32_t, int, unsigned); sr_report_view(s->r[5], aya_live() ? s_aya : 0, s_suspended, s_ticks); }   /* bug reports (F9) */
             static int vl = -1; if (vl < 0) vl = getenv("SR_VIEWLOG") ? 1 : 0;   /* the view shown, every frame */
             if (vl) {
                 const uint32_t v = s->r[5];

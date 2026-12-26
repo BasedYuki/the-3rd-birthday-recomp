@@ -64,13 +64,14 @@ static float    s_rx = 0.0f, s_ry = 0.0f;   /* right stick, -1..1 (twin-stick ca
 static int      s_sens_steps = 0, s_sens_prev = 0;   /* camera sensitivity keys (- and =) */
 static int      s_camreset = 0, s_camreset_prev = 0; /* camera reset press (R3 / O) */
 static int      s_menu_ev = 0;                       /* SDL3VK_MENU_* events not yet taken */
+static int      s_report_tap = 0;                    /* the bug report key went down since the last poll */
 static uint32_t s_key_taps = 0;                      /* PSP buttons of keys pressed since the last poll */
 /* ---- controls: remappable bindings (controls.cfg, Esc menu -> Controls) ----------------
  * Each action has two keyboard keys and one gamepad button (or trigger). The gamepad sticks
  * stay analog: left stick = PSP stick, right stick = camera. */
 enum { BA_CROSS, BA_CIRCLE, BA_SQUARE, BA_TRIANGLE, BA_L, BA_R, BA_START, BA_SELECT,
        BA_UP, BA_DOWN, BA_LEFT, BA_RIGHT, BA_MUP, BA_MDOWN, BA_MLEFT, BA_MRIGHT,
-       BA_CUP, BA_CDOWN, BA_CLEFT, BA_CRIGHT, BA_CRESET, BA_COUNT };
+       BA_CUP, BA_CDOWN, BA_CLEFT, BA_CRIGHT, BA_CRESET, BA_REPORT, BA_COUNT };
 enum { PADB_NONE = -1, PADB_LT = 100, PADB_RT = 101 };
 static const struct { const char *id, *label; uint32_t bit; } k_acts[BA_COUNT] = {
     { "cross", "Cross", 0x4000 }, { "circle", "Circle", 0x2000 }, { "square", "Square", 0x8000 },
@@ -82,7 +83,7 @@ static const struct { const char *id, *label; uint32_t bit; } k_acts[BA_COUNT] =
     { "move_left", "Move left", 0 }, { "move_right", "Move right", 0 },
     { "camera_up", "Camera up", 0 }, { "camera_down", "Camera down", 0 },
     { "camera_left", "Camera left", 0 }, { "camera_right", "Camera right", 0 },
-    { "camera_reset", "Camera behind Aya", 0 },
+    { "camera_reset", "Camera behind Aya", 0 }, { "bug_report", "Save bug report", 0 },
 };
 /* Mouse buttons sit in the key slots too, as codes past the keyboard's (left, middle, right, 4, 5);
  * they act only while the mouse is captured, and the "Mouse buttons" option switches them all off. */
@@ -127,6 +128,7 @@ static void bind_defaults(void) {
         { BA_CLEFT, SDL_SCANCODE_J, SDL_SCANCODE_UNKNOWN, PADB_NONE },
         { BA_CRIGHT, SDL_SCANCODE_L, SDL_SCANCODE_UNKNOWN, PADB_NONE },
         { BA_CRESET, SDL_SCANCODE_O, SDL_SCANCODE_UNKNOWN, SDL_GAMEPAD_BUTTON_RIGHT_STICK },
+        { BA_REPORT, SDL_SCANCODE_F9, SDL_SCANCODE_UNKNOWN, PADB_NONE },
     };
     for (unsigned i = 0; i < sizeof(d) / sizeof(d[0]); i++) {
         s_bind[d[i].a].key[0] = d[i].k0; s_bind[d[i].a].key[1] = d[i].k1; s_bind[d[i].a].pad = d[i].pad;
@@ -201,7 +203,7 @@ static void bind_load(void) {
     bind_defaults();
     FILE *f = fopen(ctl_path(), "r");
     if (!f) { bind_save(); return; }
-    char line[256]; int version = 1;
+    char line[256]; int version = 1, has_report = 0;
     while (fgets(line, sizeof(line), f)) {
         if (line[0] == '#') continue;
         char *eq = strchr(line, '='); if (!eq) continue;
@@ -221,6 +223,7 @@ static void bind_load(void) {
         }
         int a = -1; for (int i = 0; i < BA_COUNT; i++) if (!SDL_strcasecmp(id, k_acts[i].id)) a = i;
         if (a < 0) continue;
+        if (a == BA_REPORT) has_report = 1;
         char *keys = eq + 1, *bar = strchr(keys, '|'), *pad = (char *)"";
         if (bar) { *bar = 0; pad = bar + 1; }
         char *c = strchr(keys, ','), *k1 = (char *)"";
@@ -231,6 +234,9 @@ static void bind_load(void) {
         s_bind[a].pad = pad_from_name(pad);
     }
     fclose(f);
+    if (!has_report)     /* a file from before bug reports: a player's own F9 stays what it was */
+        for (int a = 0; a < BA_REPORT; a++)
+            for (int k = 0; k < 2; k++) if (s_bind[a].key[k] == SDL_SCANCODE_F9) s_bind[BA_REPORT].key[0] = SDL_SCANCODE_UNKNOWN;
     if (version < 2) {   /* older file: the mouse buttons were fixed to fire / aim, keep that */
         if (!s_bind[BA_R].key[1]) s_bind[BA_R].key[1] = MOUSE_KEY(SDL_BUTTON_LEFT);
         if (!s_bind[BA_L].key[1]) s_bind[BA_L].key[1] = MOUSE_KEY(SDL_BUTTON_RIGHT);
@@ -239,6 +245,7 @@ static void bind_load(void) {
 }
 /* for the Controls page (gui.c) */
 int  sdl3vk_bind_count(void) { return BA_COUNT; }
+int  sdl3vk_bind_report(void) { return BA_REPORT; }
 const char *sdl3vk_bind_label(int a) { return a >= 0 && a < BA_COUNT ? k_acts[a].label : ""; }
 void sdl3vk_bind_text(int a, int slot, char *out, int cap) {
     out[0] = 0;
@@ -687,7 +694,8 @@ static void menu_record(VkImage dst) {
     if (px > fit) px = fit;
     if (px < 9) px = 9; if (px > 48) px = 48;
     if (!menu_render(px)) return;
-    while ((s_menu_w > dw || s_menu_h > dh) && px > 9) { px--; s_menu_dirty = 1; if (!menu_render(px)) return; }
+    /* in a very small window rather tiny text than no menu at all (the game is paused under it) */
+    while ((s_menu_w > dw || s_menu_h > dh) && px > 6) { px--; s_menu_dirty = 1; if (!menu_render(px)) return; }
     if (s_menu_w > dw || s_menu_h > dh) return;
     VkBufferImageCopy c = {0};
     c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
@@ -810,6 +818,7 @@ uint32_t *sdl3vk_png_load(const char *path, int *w, int *h) {
 static VkBuffer s_shot_buf; static VkDeviceMemory s_shot_mem; static void *s_shot_map;
 static VkDeviceSize s_shot_cap = 0;
 static int s_shot_w = 0, s_shot_h = 0, s_shot_pending = 0;
+static int s_shot_png = 0, s_shot_rep = 0;       /* this copy is for: F12's PNG, a bug report */
 
 /* Record a copy of `src` (TRANSFER_SRC, w x h BGRA) into the screenshot buffer. */
 static void shot_record(VkImage src, int w, int h) {
@@ -822,7 +831,11 @@ static void shot_record(VkImage src, int w, int h) {
         VkMemoryRequirements mr; vkGetBufferMemoryRequirements(s_dev, s_shot_buf, &mr);
         VkMemoryAllocateInfo mai = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
         mai.allocationSize = mr.size;
-        mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits,
+        /* cached if there is such memory: the CPU reads the whole frame back, and from uncached
+         * memory that alone takes 40 ms at 1920x1088 */
+        mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (mai.memoryTypeIndex == UINT32_MAX) mai.memoryTypeIndex = find_mem_type(mr.memoryTypeBits,
             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
         if (vkAllocateMemory(s_dev, &mai, NULL, &s_shot_mem) != VK_SUCCESS) return;
         vkBindBufferMemory(s_dev, s_shot_buf, s_shot_mem, 0);
@@ -841,6 +854,8 @@ static void shot_record(VkImage src, int w, int h) {
 static void shot_save(void) {
     if (!s_shot_pending) return;
     s_shot_pending = 0;
+    if (s_shot_rep) { extern void sr_report_frame(const void *, int, int); sr_report_frame(s_shot_map, s_shot_w, s_shot_h); }
+    if (!s_shot_png) return;
     static ULONG_PTR token = 0;
     if (!token) { GpStartupIn in = { 1, NULL, FALSE, FALSE }; if (GdiplusStartup(&token, &in, NULL) != 0) { token = 0; return; } }
     WCHAR name[400];
@@ -1142,6 +1157,8 @@ int sdl3vk_init(const char *title) {
 /* ---- input -------------------------------------------------------------------------- */
 
 static volatile int s_test_ww, s_test_wh;
+void sr_report_request(void); void sr_report_present(void); int sr_report_wants_frame(void);   /* report.c */
+void sr_report_frame(const void *bgra, int w, int h);
 static void poll_input(int *quit) {
     SDL_Event ev;
     static int loaded = 0;
@@ -1164,6 +1181,8 @@ static void poll_input(int *quit) {
                 for (int a = 0; a < BA_COUNT; a++)
                     if (k_acts[a].bit && (s_bind[a].key[0] == ev.key.scancode || s_bind[a].key[1] == ev.key.scancode))
                         s_key_taps |= k_acts[a].bit;
+            if (!ev.key.repeat && (s_bind[BA_REPORT].key[0] == ev.key.scancode || s_bind[BA_REPORT].key[1] == ev.key.scancode))
+                s_report_tap = 1;
             if (getenv("SR_KEYLOG"))
                 fprintf(stderr, "keys: down key=0x%x scancode=%d mod=0x%x repeat=%d\n",
                         (unsigned)ev.key.key, (int)ev.key.scancode, (unsigned)ev.key.mod, (int)ev.key.repeat);
@@ -1302,9 +1321,15 @@ static void poll_input(int *quit) {
       s_sens_prev = sk; }
     {   /* camera reset: right stick click (R3) or O */
         int cr = BD(BA_CRESET);
-        #undef BD
         if (cr && !s_camreset_prev) s_camreset = 1;
         s_camreset_prev = cr;
+    }
+    {   /* bug report (F9); not Alt+F9, which starts a recording in NVIDIA's overlay */
+        static int prev = 0, cap = 0;             /* cap: this press was the Controls page's new binding */
+        const int rp = BD(BA_REPORT) || s_report_tap;
+        #undef BD
+        if (rp && !prev && !cap && s_cap_act < 0 && !(SDL_GetModState() & (SDL_KMOD_ALT | SDL_KMOD_GUI))) sr_report_request();
+        prev = rp; s_report_tap = 0; cap = s_cap_act >= 0;
     }
     s_pad_present = s_pad != NULL;
     if (s_pad) {
@@ -1364,6 +1389,30 @@ void sdl3vk_winsize_test(int w, int h) { s_test_wh = h; s_test_ww = w; }
 int  sdl3vk_sens_steps(void) { int n = s_sens_steps; s_sens_steps = 0; return n; }
 int  sdl3vk_cam_reset(void) { int n = s_camreset; s_camreset = 0; return n; }
 
+/* For bug reports (report.c): the graphics card and its driver, the window, the controller. */
+void sdl3vk_report_info(char *out, int cap) {
+    VkPhysicalDeviceProperties pp; vkGetPhysicalDeviceProperties(s_pdev, &pp);
+    char drv[600] = "";
+    /* the driver's own name and version text need Vulkan 1.2 */
+    PFN_vkGetPhysicalDeviceProperties2 p2 = (PFN_vkGetPhysicalDeviceProperties2)vkGetInstanceProcAddr(s_inst, "vkGetPhysicalDeviceProperties2");
+    if (p2 && pp.apiVersion >= VK_API_VERSION_1_2) {
+        VkPhysicalDeviceDriverProperties dp = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES };
+        VkPhysicalDeviceProperties2 q = { VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &dp };
+        p2(s_pdev, &q);
+        snprintf(drv, sizeof(drv), "%s %s, ", dp.driverName, dp.driverInfo);
+    }
+    const SDL_DisplayID d = SDL_GetDisplayForWindow(s_win);
+    const SDL_DisplayMode *m = d ? SDL_GetCurrentDisplayMode(d) : NULL;
+    int ww = 0, wh = 0; SDL_GetWindowSize(s_win, &ww, &wh);
+    const char *pad = s_pad ? SDL_GetGamepadName(s_pad) : NULL;
+    snprintf(out, (size_t)cap, "Graphics:   %s\r\nDriver:     %s0x%x, Vulkan %u.%u.%u\r\n"
+             "Window:     %dx%d (picture %ux%u), %s, display %dx%d at %.0f Hz\r\nResolution: %dx (%dx%d)\r\nController: %s\r\n",
+             pp.deviceName, drv, pp.driverVersion, VK_API_VERSION_MAJOR(pp.apiVersion), VK_API_VERSION_MINOR(pp.apiVersion),
+             VK_API_VERSION_PATCH(pp.apiVersion), ww, wh, s_swap_ext.width, s_swap_ext.height,
+             sdl3vk_fullscreen() ? "fullscreen" : "windowed", m ? m->w : 0, m ? m->h : 0, m ? m->refresh_rate : 0.0f,
+             sdl3vk_render_scale(), PSP_W * sdl3vk_render_scale(), PSP_H * sdl3vk_render_scale(), s_pad ? (pad ? pad : "yes") : "none");
+}
+
 /* ---- present ------------------------------------------------------------------------ */
 
 static void barrier(VkCommandBuffer cmd, VkImage img,
@@ -1391,6 +1440,7 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
     int quit = 0;
     poll_input(&quit);
     if (quit) return 0;
+    sr_report_present();
 
     for (int attempt = 0; attempt < 2; attempt++) {
         uint32_t idx = 0;
@@ -1449,7 +1499,8 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
               snprintf(s_shot_path, sizeof(s_shot_path), "%s/s%04d_v%06lld%s.png", s_seq_dir, s_seq_n++, ctrlsrv_samples(), g_sdl3vk_mid ? "m" : ""); }
             s_seq_left--; s_shot_req = 1;
         }
-        if (s_shot_req) { shot_record(src, srcw, srch); s_shot_req = 0; }
+        s_shot_rep = sr_report_wants_frame(); s_shot_png = s_shot_req;
+        if (s_shot_req || s_shot_rep) { shot_record(src, srcw, srch); s_shot_req = 0; }
 
         /* fb image -> swapchain, aspect-correct letterbox blit. The layout change must come
          * after the acquire semaphore wait (TRANSFER stage), or it can run while the display
@@ -1555,6 +1606,7 @@ int sdl3vk_present_image(void *vk_image) {
 }
 
 void sdl3vk_shutdown(void) {
+    { extern void sr_report_finish(void); sr_report_finish(); }
     if (s_dev) vkDeviceWaitIdle(s_dev);
     destroy_swapchain();
     if (s_fbimg)       vkDestroyImage(s_dev, s_fbimg, NULL);

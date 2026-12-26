@@ -74,7 +74,9 @@ Not tested yet (see the README on GitHub):
 - Extract somewhere you can write to (not Program Files).
 - Only the US disc image (ULUS10567) as a plain .iso; no EU/JP versions, no .cso/.chd.
 - The whole game has not been played start to finish yet.
-Problems: https://github.com/BasedYuki/the-3rd-birthday-recomp/issues (attach run.err)
+Problems: https://github.com/BasedYuki/the-3rd-birthday-recomp/issues
+  (press F9 in the game when something goes wrong and attach the files from the new folder in
+  bugreports; if the game doesn't start, attach run.err)
 
 Support the project (optional): https://ko-fi.com/yuki_visuals7
 

@@ -9,6 +9,7 @@
  *   read <hexaddr> <len>       guest memory as hex
  *   dump <hexaddr> <hexlen> <path>  guest memory as a raw file
  *   vcount                     vblanks so far
+ *   report                     save a bug report (report.c), as F9 does
  * Each command gets one reply line ("ok ..." / "err ..."). */
 #define WIN32_LEAN_AND_MEAN
 #include <winsock2.h>
@@ -92,6 +93,8 @@ static void handle(SOCKET c, char *line) {
         extern void sdl3vk_vpad_axis(int, int); sdl3vk_vpad_axis((int)a, (int)(long)b); reply(c, "ok\n");
     } else if (!strcmp(cmd, "drawlog")) {   /* log every draw of the next whole frame (ge.c DRAW lines) */
         extern volatile int g_drawlog_on; g_drawlog_on = 2; reply(c, "ok\n");
+    } else if (!strcmp(cmd, "report")) {
+        extern void sr_report_request(void); sr_report_request(); reply(c, "ok\n");
     } else if (!strcmp(cmd, "vcount")) {
         snprintf(out, sizeof out, "ok %lld\n", (long long)s_vbl);
         reply(c, out);
