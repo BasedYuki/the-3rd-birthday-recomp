@@ -161,6 +161,7 @@ icon. Until a disc image is chosen, the background is dark red with the blood on
 | Start / Select | Menu / View | Enter / Tab |
 | Settings menu (pauses the game) | View + Menu together | Esc |
 | Screenshot (full render resolution, saved to `screenshots/`) | — | F12 |
+| Bug report (screenshot, log and settings, saved to `bugreports/`) | — | F9 |
 | Fullscreen | — | F11 or Alt+Enter |
 
 Every action in this table can be changed: in the game (Esc > Controls) or in the launcher
