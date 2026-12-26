@@ -147,6 +147,7 @@ static int aya_live(void) { return s_aya && s_aya_tick && s_ticks - s_aya_tick <
  * while she walks with L held, so that alone took L as aiming (issue #26: free aim turned her to
  * the camera and the stick fallback gave the right stick to her movement). */
 static int aim_flag(void) { return aya_live() && MEM_R32(s_aya + 0x1580u) - 1u < 0xFFFFu; }   /* (garbage while a scene loads) */
+static int s_aim_cam = 0;                            /* this L press: the game's aim camera has come on */
 static int locked_on(void) { return aya_live() && MEM_R32(s_aya + 0x434u) != 0xFFFFFFFFu; }   /* never where she can't aim */
 
 /* The eye we last wrote into each camera object, so a second pass in the same frame (the
@@ -560,7 +561,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
          * hand the view to the game's camera too (eased in, update_special), and stop turning her
          * to our view for an aim that never starts (issue #26: she snapped to the camera's way). */
         if ((*btn & 0x0100u) && !s_aiming) {          /* pressed; known no-aim place: at once */
-            s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0; s_aim_carry = 1;
+            s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0; s_aim_carry = 1; s_aim_cam = 0;
             { extern void ge_skin_watch(int); ge_skin_watch(20); }
             if (s_noaim_area) s_aim_pending = 0;
             s_press_face_ok = aya_live();
@@ -570,11 +571,12 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
             }
         }
         if (!(*btn & 0x0100u)) s_l_noaim = 0;
-        else if ((s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u) || aim_flag() || locked_on()) {   /* aiming works */
+        else if ((s_pose_tick && s_pose_tick - s_l_tick < 0x80000000u) || aim_flag() || locked_on() || s_aim_cam) {   /* aiming works */
             /* The flag or a lock-on counts too: with an enemy to the side Aya turns to it first, and
              * while she is being hit she can't pose at all; that was taken for a place without
              * aiming. The camera then went behind her in the middle of the aim, and jumped again at
-             * every L after that (#31). */
+             * every L after that (#31). The aim camera counts as well: while she gets up from a dodge
+             * roll it is on, but the flag isn't yet, and the next L then swung round to her back. */
             if (s_l_noaim) { s_l_noaim = 0; s_in_on = 0; }
             s_noaim_area = 0;
         }
@@ -1005,7 +1007,8 @@ static float s_shown[6];                             /* the view last shown (eye
 static float s_shown_vs[VS_N], s_shown_vel[VS_N];
 static double s_shown_t;
 static float s_ae_raw[6], s_ae_wrote[6];             /* the game's own aim view, and what we left in its place */
-static int s_ae_live = 0, s_ae_lock_n = 0;
+static int s_ae_live = 0, s_ae_lock_n = 0;           /* s_ae_live: aim camera frames so far */
+static int s_ae_hand = 0;                            /* the stick is turning the aim: ease the rest only */
 static int s_held = 0;                               /* classic: the last view was held (L down, no aim yet) */
 static unsigned s_ae_until;
 static uint32_t s_ae_lock;
@@ -1059,7 +1062,7 @@ static void view_shown(uint32_t src) {               /* once per frame, after ev
 
 static void spring_start(void) {                     /* from the view shown last, at the speed it had */
     memcpy(s_ae_x, s_shown_vs, sizeof(s_ae_x)); memcpy(s_ae_v, s_shown_vel, sizeof(s_ae_v));
-    s_ae_on = 1; s_ae_until = s_ticks + AIM_SETTLE;
+    s_ae_on = 1; s_ae_hand = 0; s_ae_until = s_ticks + AIM_SETTLE;
 }
 static void spring_step(float *v) {                  /* v: where to; replaced by the view to show */
     float to[VS_N], dt = (float)(now_s() - s_shown_t);
@@ -1069,6 +1072,7 @@ static void spring_step(float *v) {                  /* v: where to; replaced by
     /* once the game's blend is over the spring stiffens, so it always catches up */
     const float w = AIM_SPRING * (over > 0 ? 1.0f + 0.25f * (float)over : 1.0f), ex = expf(-w * dt);
     view_state(v, s_ae_x, to);
+    if (s_ae_hand) { s_ae_x[VS_YAW] = to[VS_YAW]; s_ae_x[VS_AROUND] = to[VS_AROUND]; s_ae_v[VS_YAW] = s_ae_v[VS_AROUND] = 0.0f; }
     for (int i = 0; i < VS_N; i++) {
         const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt;
         s_ae_v[i] = (s_ae_v[i] - w * q) * ex;
@@ -1086,9 +1090,23 @@ static void spring_step(float *v) {                  /* v: where to; replaced by
     }
 }
 
+/* The pad is sampled at 60 Hz, between the game's reads too: when L comes up in the very frame the
+ * aim camera appears (a tap of a tenth of a second), the game is still aiming in that frame. */
+static int aim_held(void) { return s_aiming || s_ticks - s_rel_tick <= 1; }
+
+/* L is held and the view camera's field of view is moving: that is the aim camera zooming, from
+ * its first frame. Called every frame, to know the last one. */
+static int aim_zooming(uint32_t src) {
+    static float pfov = 0.0f; static uint32_t psrc = 0;
+    const float fov = rdf(src + 0x50), d = fabsf(fov - pfov);
+    const int same = src == psrc;
+    pfov = fov; psrc = src;
+    return same && aim_held() && !s_l_noaim && aya_live() && fov > 0.05f && fov < 4.0f && d > 0.0005f * fov && d < 0.1f * fov;
+}
+
 static void aim_ease(uint32_t src) {
     const float fov = rdf(src + 0x50), std = fov_standard();
-    if (!(s_aiming || s_sp_aim) || s_l_noaim || !s_shown_ok || !aya_live() ||
+    if (!(aim_held() || s_sp_aim) || s_l_noaim || !s_shown_ok || !aya_live() ||
         (std > 0.0f && fov < 0.5f * std)) {          /* a scope: its view is meant to cut */
         s_ae_live = s_ae_on = 0; return;
     }
@@ -1099,7 +1117,11 @@ static void aim_ease(uint32_t src) {
     if (lock != s_ae_lock) { s_ae_lock = lock; s_ae_lock_n = 6; } else if (s_ae_lock_n) s_ae_lock_n--;
     const int fresh = s_aiming ? s_ticks - s_l_tick <= AIM_FRESH && !s_aim_moved : s_ticks - s_rel_tick <= AIM_FRESH_REL;
     if (!s_ae_on && (fresh || s_ae_lock_n) && view_cut(s_ae_raw, v)) spring_start();
-    memcpy(s_ae_raw, v, sizeof(v)); s_ae_live = 1;
+    /* Aiming starts level, also when the camera was looking down at her from close by (near a wall):
+     * up to 18 degrees in one frame. With the stick already turning the aim, that is eased too, but
+     * the turn itself is the player's and goes straight through (#31). */
+    else if (!s_ae_on && s_aiming && s_aim_moved && s_ae_live <= 2 && view_cut(s_ae_raw, v)) { spring_start(); s_ae_hand = 1; }
+    memcpy(s_ae_raw, v, sizeof(v)); s_ae_live++;
     if (s_ae_on) spring_step(v);
     for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
     memcpy(s_ae_wrote, v, sizeof(v));
@@ -1210,8 +1232,12 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             /* Aya can start aiming after this frame's pad read, and the aim camera is live at once:
              * the pad's answer is a frame old. That frame counted as a cut in the follow camera, and
              * our view was rebuilt around the aim camera's target, 640 units off, at every L with a
-             * handgun (#31). Other weapons zoom faster, so their field of view gave them away. */
-            if (s_aiming && aim_flag()) s_btn_special = 1;
+             * handgun (#31). Other weapons zoom faster, so their field of view gave them away.
+             * Getting up from a dodge roll, or while she is hit, even the flag comes later than the
+             * aim camera: the same cut again, so its zoom counts too. */
+            const int zoom = aim_zooming(s->r[5]);
+            if (zoom) s_aim_cam = 1;
+            if (zoom || (aim_held() && aim_flag())) s_btn_special = 1;
             check_cut(s->r[5]);
             update_special(s->r[5]);
             if (!s_suspended) {
@@ -1245,6 +1271,9 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 }
                 const float dx = rdf(src + 0x20) - rdf(src + 0x10), dz = rdf(src + 0x28) - rdf(src + 0x18);
                 if (dx * dx + dz * dz > 1.0f) { s_view_look = atan2f(dx, dz); s_view_look_ok = 1; }
+                /* the aim starts six frames after L: with the right stick held the view has turned on
+                 * by then, and it swung back to where it looked at the press (#31) */
+                if (s_aim_pending && s_aiming) s_aim_look = s_view_look;
             } else {
                 const uint32_t src = s->r[5];       /* the special camera's view, for the ease back */
                 if (getenv("SR_VIEWLOG")) fprintf(stderr, "viewlog: game's special view fov %.3f eye %.0f %.0f %.0f tgt %.0f %.0f %.0f\n", rdf(src + 0x50),
@@ -1254,7 +1283,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                 early_aim_latch(src, 1);
                 aim_ease(src);
                 for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
-                s_sp_ok = 1; if (s_aiming && !s_l_noaim) s_sp_aim = 1;
+                s_sp_ok = 1; if (aim_held() && !s_l_noaim) s_sp_aim = 1;
             }
             if (!s_suspended) { s_ae_live = 0; if (s_style) s_ae_on = 0; }
             else s_held = 0;
