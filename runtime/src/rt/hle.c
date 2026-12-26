@@ -1197,7 +1197,7 @@ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, i
         int mono = ch < 8 ? s_audio_fmt[ch] : 0;
         for (uint32_t i = 0; i < n; i++) {
             if (mono) { int16_t v = (int16_t)MEM_R16(buf + i * 2); lr[i*2] = v; lr[i*2+1] = v; }
-            else { lr[i*2] = (int16_t)MEM_R16(buf + i * 4); lr[i*2+1] = (int16_t)MEM_R16(buf + i * 4 + 2); }
+            else { const uint32_t v = MEM_R32(buf + i * 4); lr[i*2] = (int16_t)v; lr[i*2+1] = (int16_t)(v >> 16); }
         }
         sr_audio_push((int)ch, lr, (int)n, voll, volr);
     }
@@ -1887,7 +1887,8 @@ static uint32_t h_WaitSema(CpuState *s) {
     /* a0=semaid, a1=signal, a2=timeout ptr (0=infinite, else *a2 = microseconds). */
     uint32_t uid = A0; int need = (int)A1; uint32_t toptr = A2;
     Sync *m = sync_find(uid); if (!m) return 0x80020000;
-    if (getenv("SR_SEMALOG")) fprintf(stderr, "WaitSema uid=0x%x need=%d count=%d timeout_ptr=0x%x\n", uid, need, m ? m->count : -999, toptr);
+    static int semalog = -1; if (semalog < 0) semalog = getenv("SR_SEMALOG") ? 1 : 0;   /* called hundreds of times a frame */
+    if (semalog) fprintf(stderr, "WaitSema uid=0x%x need=%d count=%d timeout_ptr=0x%x\n", uid, need, m ? m->count : -999, toptr);
     while (m->count < need) {
         if (toptr) {
             uint32_t usec = MEM_R32(toptr);
