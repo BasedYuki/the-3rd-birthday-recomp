@@ -731,7 +731,10 @@ void gui_present(uint32_t fbaddr, int fmt, uint32_t stride) {
                 else if (calm_since == 0.0) calm_since = now_s;
                 else if (now_s - calm_since > 60.0) hold = 4.0;
             }
-            mid = gegpu_interp_frame(fbaddr, fmt, !drop && vb - last_flip == 2 ? 0.5f : -1.0f);
+            /* SR_FI_T=<0..1>: the in-between frame's time (tests: at 1 it must be the real frame after it) */
+            static float fi_t = -1.0f;
+            if (fi_t < 0.0f) { const char *e = getenv("SR_FI_T"); fi_t = e ? (float)atof(e) : 0.5f; }
+            mid = gegpu_interp_frame(fbaddr, fmt, !drop && vb - last_flip == 2 ? fi_t : -1.0f);
             { extern void ge_interp_frame(void); ge_interp_frame(); }   /* skinned-draw tables */
             last_flip = vb;
         }
