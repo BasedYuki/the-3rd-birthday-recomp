@@ -63,7 +63,7 @@ def instance_dir(inst):
 class Port:
     name = "port"
 
-    def __init__(self, out, save, exe="ULUS10567_new", extra_env=None):
+    def __init__(self, out, save, exe=os.environ.get("TEST_EXE", "ULUS10567_new"), extra_env=None):
         extra_env = dict(extra_env or {})
         for kv in os.environ.get("PORT_ENV", "").split():   # PORT_ENV="SR_DLGLOG=1 ...": extra debug env
             k, _, v = kv.partition("="); extra_env.setdefault(k, v)
