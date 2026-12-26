@@ -1190,7 +1190,7 @@ static uint32_t audio_output(CpuState *s, uint32_t ch, uint32_t buf, int voll, i
     uint32_t n = ch < 8 ? s_audio_len[ch] : 1024;
     {   /* run.txt: which thread feeds which channel (once each) */
         static uint8_t seen[8]; extern uint32_t sched_current_uid(void); extern int sched_current_priority(void);
-        if (ch < 8 && !seen[ch]) { seen[ch] = 1; fprintf(stderr, "audio: ch%u fed by thread 0x%x (priority %d), %u frames a call\n", ch, sched_current_uid(), sched_current_priority(), n); }
+        if (ch < 8 && !seen[ch]) { seen[ch] = 1; fprintf(stderr, "audio: ch%u fed by thread 0x%x (priority %d), %u frames a call, volume %x/%x\n", ch, sched_current_uid(), sched_current_priority(), n, voll, volr); }
     }
     if (buf && n > 0 && n <= 65536) {
         static int16_t lr[65536 * 2];
@@ -1782,6 +1782,7 @@ static uint32_t h_GeListUpdateStallAddr(CpuState *s) {
     if (!q) return 0;                  /* already finished */
     q->ctx.stall = A1;
     ge_pump(s);
+    { extern void sched_preempt_due(void); sched_preempt_due(); }   /* the sound thread may be due */
     return 0;
 }
 /* sceGeListSync(id, mode): 0 COMPLETED, 1 QUEUED, 2 DRAWING, 3 STALL_REACHED. */

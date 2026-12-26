@@ -15,11 +15,13 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define RING_FRAMES  (1 << 16)            /* 64k frames ≈ 1.5 s of headroom */
 #define RING_MASK    (RING_FRAMES - 1)
 #define BLOCK_FRAMES 1024                 /* waveOut block: ~23 ms */
 #define NUM_BLOCKS   4                    /* device queue ~93 ms (keeps voice near subtitles) */
+#define FADE_FRAMES  128                  /* ~3 ms: into and out of a gap, so it doesn't click */
 
 static int32_t  s_accL[RING_FRAMES], s_accR[RING_FRAMES];
 static uint64_t s_play = 0;               /* feeder (read) cursor, frames */
@@ -44,11 +46,19 @@ static int      s_extra[8];               /* extra lead per channel, frames */
 static uint64_t s_calm_at[8];             /* playhead at the last gap or step down */
 static unsigned s_gaps[8], s_dry;         /* since the last report */
 
+/* Test switches. SR_MIXDUMP=<file>: every block exactly as the device gets it (s16 stereo
+ * 44.1 kHz), and in <file>.q a line per block: ms, frames queued by the channel furthest ahead
+ * before the block was taken. SR_MUTE=1: the device plays silence, everything else runs as usual. */
+static FILE *s_dump, *s_dumpq;
+static int   s_mute;
+
 static int16_t clamp16(int32_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v; }
 
 static DWORD WINAPI feeder(LPVOID arg) {
     (void)arg;
     int next = 0, primed = 0;
+    int hole = FADE_FRAMES;                                /* frames since the sound ran out */
+    int32_t lastL = 0, lastR = 0;
     while (s_run) {
         WaitForSingleObject(s_event, 100);
         if (primed) {   /* every block done = the device ran dry before we refilled it */
@@ -62,14 +72,28 @@ static DWORD WINAPI feeder(LPVOID arg) {
             if (!(h->dwFlags & WHDR_DONE)) break;          /* block still queued */
             int16_t *out = s_blk[next];
             EnterCriticalSection(&s_lock);
+            uint64_t ahead = 0;
+            for (int c = 0; c < 8; c++) if (s_chw[c] > s_play + ahead) ahead = s_chw[c] - s_play;
             for (int i = 0; i < BLOCK_FRAMES; i++) {
                 uint32_t idx = (uint32_t)((s_play + (uint64_t)i) & RING_MASK);
-                out[i * 2 + 0] = clamp16(s_accL[idx]);
-                out[i * 2 + 1] = clamp16(s_accR[idx]);
+                if ((uint64_t)i < ahead) {
+                    out[i * 2 + 0] = clamp16(lastL = s_accL[idx]);
+                    out[i * 2 + 1] = clamp16(lastR = s_accR[idx]);
+                    hole = 0;
+                } else {   /* nothing there yet: let the last sample die away instead of cutting it off */
+                    const int k = hole < FADE_FRAMES ? FADE_FRAMES - ++hole : 0;
+                    out[i * 2 + 0] = (int16_t)(clamp16(lastL) * k / FADE_FRAMES);
+                    out[i * 2 + 1] = (int16_t)(clamp16(lastR) * k / FADE_FRAMES);
+                }
                 s_accL[idx] = s_accR[idx] = 0;
             }
             s_play += BLOCK_FRAMES;
             LeaveCriticalSection(&s_lock);
+            if (s_dump) {
+                fwrite(out, 4, BLOCK_FRAMES, s_dump); fflush(s_dump);
+                fprintf(s_dumpq, "%lu %llu\n", (unsigned long)GetTickCount(), (unsigned long long)ahead); fflush(s_dumpq);
+            }
+            if (s_mute) memset(out, 0, BLOCK_FRAMES * 4);
             h->dwFlags &= ~WHDR_DONE;
             waveOutWrite(s_wo, h, sizeof(*h));
             next = (next + 1) % NUM_BLOCKS;
@@ -95,6 +119,9 @@ int sr_audio_init(void) {
         return s_ok = 0;
     }
     InitializeCriticalSection(&s_lock);
+    { const char *m = getenv("SR_MUTE"); s_mute = m && m[0] == '1'; }
+    { const char *d = getenv("SR_MIXDUMP");
+      if (d) { char q[600]; snprintf(q, sizeof q, "%s.q", d); s_dump = fopen(d, "wb"); s_dumpq = fopen(q, "w"); if (!s_dumpq) s_dump = NULL; } }
     for (int i = 0; i < NUM_BLOCKS; i++) {
         s_hdr[i].lpData = (LPSTR)s_blk[i];
         s_hdr[i].dwBufferLength = BLOCK_FRAMES * 4;
@@ -140,12 +167,14 @@ void sr_audio_push(int ch, const int16_t *lr, int nframes, int volL, int volR) {
     if (adapt < 0) { const char *e = getenv("SR_AUDIOLEAD"); adapt = !(e && e[0] == '0'); }
     EnterCriticalSection(&s_lock);
     uint64_t w = s_chw[ch];
+    int fade = 0;
     if (w < s_play) {                                      /* channel fell behind: snap to now */
         if (w && s_play - w < 44100 / 4) {                 /* a gap, not a restart after a pause */
             s_gaps[ch]++;
             if (adapt && s_extra[ch] < LEAD_MAX) s_extra[ch] += LEAD_STEP;
             s_calm_at[ch] = s_play;
         }
+        fade = w != 0;
         w = s_play;
     } else if (s_extra[ch] && s_play - s_calm_at[ch] > 44100u * 30) {
         s_extra[ch] -= LEAD_STEP; s_calm_at[ch] = s_play;
@@ -154,8 +183,10 @@ void sr_audio_push(int ch, const int16_t *lr, int nframes, int volL, int volR) {
         nframes = (int)(s_play + RING_FRAMES - w);
     for (int i = 0; i < nframes; i++) {
         uint32_t idx = (uint32_t)((w + (uint64_t)i) & RING_MASK);
-        s_accL[idx] += ((int32_t)lr[i * 2 + 0] * volL) >> 15;
-        s_accR[idx] += ((int32_t)lr[i * 2 + 1] * volR) >> 15;
+        int32_t l = ((int32_t)lr[i * 2 + 0] * volL) >> 15, r = ((int32_t)lr[i * 2 + 1] * volR) >> 15;
+        if (fade && i < FADE_FRAMES) { l = l * i / FADE_FRAMES; r = r * i / FADE_FRAMES; }
+        s_accL[idx] += l;
+        s_accR[idx] += r;
     }
     s_chw[ch] = w + (uint64_t)(nframes > 0 ? nframes : 0);
     LeaveCriticalSection(&s_lock);
@@ -166,6 +197,17 @@ void sr_audio_push(int ch, const int16_t *lr, int nframes, int volL, int volR) {
 int sr_audio_block_frames(void) { return BLOCK_FRAMES; }
 /* How much more this channel keeps queued after gaps (frames, see s_extra). */
 int sr_audio_extra_lead(int ch) { return s_extra[ch & 7]; }
+
+/* The sound is running low: a channel that was playing has less than half a block queued. */
+int sr_audio_low(void) {
+    int low = 0;
+    if (!s_ok) return 0;
+    EnterCriticalSection(&s_lock);
+    for (int c = 0; c < 8; c++)
+        if (s_chw[c] && s_chw[c] + 44100 / 4 > s_play && s_chw[c] < s_play + BLOCK_FRAMES / 2) low = 1;
+    LeaveCriticalSection(&s_lock);
+    return low;
+}
 
 /* run.txt, every 5 s with the scheduler stats: gaps since the last report (nothing when none). */
 void sr_audio_report(void) {
