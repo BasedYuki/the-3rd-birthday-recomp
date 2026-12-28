@@ -261,6 +261,10 @@ static void bind_load(void) {
 /* for the Controls page (gui.c) */
 int  sdl3vk_bind_count(void) { return BA_COUNT; }
 int  sdl3vk_bind_report(void) { return BA_REPORT; }
+const char *sdl3vk_bind_key_of(int circle) {
+    const Bind *b = &s_bind[circle ? BA_CIRCLE : BA_CROSS];
+    return b->key[0] ? key_name(b->key[0]) : b->key[1] ? key_name(b->key[1]) : "";
+}
 const char *sdl3vk_bind_label(int a) { return a >= 0 && a < BA_COUNT ? k_acts[a].label : ""; }
 void sdl3vk_bind_text(int a, int slot, char *out, int cap) {
     out[0] = 0;
@@ -1207,6 +1211,13 @@ static void poll_input(int *quit) {
                 break;
             }
             if (!ev.key.repeat && ev.key.key == SDLK_F12) s_shot_req = 1;
+            if (!ev.key.repeat && !(ev.key.mod & SDL_KMOD_ALT)) {   /* save / load lists */
+                const SDL_Scancode sc = ev.key.scancode;
+                if (sc == s_bind[BA_CROSS].key[0] || sc == s_bind[BA_CROSS].key[1]) s_menu_ev |= SDL3VK_PSP_CROSS;
+                if (sc == s_bind[BA_CIRCLE].key[0] || sc == s_bind[BA_CIRCLE].key[1]) s_menu_ev |= SDL3VK_PSP_CIRCLE;
+                if (ev.key.key == SDLK_RETURN) s_menu_ev |= SDL3VK_KEY_ENTER;
+                if (ev.key.key == SDLK_BACKSPACE) s_menu_ev |= SDL3VK_KEY_BACK;
+            }
             /* settings menu: Esc opens/closes it; arrows, Enter/Space/X and Backspace drive it */
             switch (ev.key.key) {
             case SDLK_ESCAPE:    if (!ev.key.repeat) { mouse_capture(0); s_menu_ev |= SDL3VK_MENU_TOGGLE; fprintf(stderr, "input: Esc (settings menu)\n"); } break;
@@ -1228,6 +1239,8 @@ static void poll_input(int *quit) {
                 else bind_assign_pad(ev.gbutton.button);
                 break;
             }
+            if (ev.gbutton.button == s_bind[BA_CROSS].pad) s_menu_ev |= SDL3VK_PSP_CROSS;
+            if (ev.gbutton.button == s_bind[BA_CIRCLE].pad) s_menu_ev |= SDL3VK_PSP_CIRCLE;
             switch (ev.gbutton.button) {
             case SDL_GAMEPAD_BUTTON_WEST:       s_menu_ev |= SDL3VK_MENU_CLEAR; break;
             case SDL_GAMEPAD_BUTTON_DPAD_UP:    s_menu_ev |= SDL3VK_MENU_UP; break;

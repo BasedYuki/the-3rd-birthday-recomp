@@ -610,6 +610,10 @@ done:
 static uint32_t s_last_fb, s_last_stride = 512; static int s_last_fmt = 3, s_last_ok = 0;
 
 #ifdef SR_SDL3VK
+/* Which button confirms, as in the running release: Circle in Japanese ones (disc ids ULJx, the
+ * Chinese translation is one of them), Cross in the others. */
+static int confirm_circle(void) { return !strncmp(g_game->disc_id, "ULJ", 3); }
+
 /* Modal list dialog over the last game frame (the PSP system save/load screens). Items are
  * single lines; details[i] (may hold '
 ') is shown under the list for the selected item.
@@ -622,6 +626,19 @@ int gui_dialog(const char *title, const char *const *items, int n, const char *c
     (void)sdl3vk_menu_events();                    /* drop presses made before the dialog */
     { extern uint32_t ctrlsrv_take_presses(void); (void)ctrlsrv_take_presses(); }
     int result = 0;
+    const int circle = confirm_circle();
+    const int ev_ok = SDL3VK_KEY_ENTER | (circle ? SDL3VK_PSP_CIRCLE : SDL3VK_PSP_CROSS);
+    const int ev_back = SDL3VK_MENU_TOGGLE | SDL3VK_KEY_BACK | (circle ? SDL3VK_PSP_CROSS : SDL3VK_PSP_CIRCLE);
+    char keys[96];
+    if (!help) {   /* with the player's keys: "Circle (Z) / Enter: select     Cross (X) / Backspace: back" */
+        char b[2][32];
+        for (int i = 0; i < 2; i++) {
+            const int c = i ? !circle : circle; const char *k = sdl3vk_bind_key_of(c);
+            snprintf(b[i], 32, k[0] ? "%s (%s)" : "%s", c ? "Circle" : "Cross", k);
+        }
+        snprintf(keys, sizeof(keys), "%s / Enter: select     %s / Backspace: back", b[0], b[1]);
+        help = keys;
+    }
     for (;;) {
         if (cur < top) top = cur;
         if (cur >= top + VIS) top = cur - VIS + 1;
@@ -642,7 +659,7 @@ int gui_dialog(const char *title, const char *const *items, int n, const char *c
                 d = e + 1;
             }
         }
-        if (k < 16) { snprintf(buf[k], 96, "%s", help ? help : "X / Enter: select     Z / Backspace: back"); k++; }
+        if (k < 16) { snprintf(buf[k], 96, "%s", help); k++; }
         for (int i = 0; i < k; i++) lines[i] = buf[i];
         sdl3vk_menu_show(lines, k, selline);
         int shown = gegpu_present(s_last_fb, s_last_fmt, s_last_stride);
@@ -654,13 +671,13 @@ int gui_dialog(const char *title, const char *const *items, int n, const char *c
             const uint32_t b = ctrlsrv_take_presses();
             if (b & 0x0010u) ev |= SDL3VK_MENU_UP;
             if (b & 0x0040u) ev |= SDL3VK_MENU_DOWN;
-            if (b & 0x4000u) ev |= SDL3VK_MENU_OK;
-            if (b & 0x2000u) ev |= SDL3VK_MENU_BACK;
+            if (b & 0x4000u) ev |= SDL3VK_PSP_CROSS;
+            if (b & 0x2000u) ev |= SDL3VK_PSP_CIRCLE;
         }
         if (ev & SDL3VK_MENU_UP)   cur = cur > 0 ? cur - 1 : n - 1;
         if (ev & SDL3VK_MENU_DOWN) cur = cur < n - 1 ? cur + 1 : 0;
-        if (ev & SDL3VK_MENU_OK)   { result = 1; break; }
-        if (ev & (SDL3VK_MENU_BACK | SDL3VK_MENU_TOGGLE)) { result = 0; break; }
+        if (ev & ev_ok)   { result = 1; break; }
+        if (ev & ev_back) { result = 0; break; }
         Sleep(15);
     }
     sdl3vk_menu_show(NULL, 0, 0);

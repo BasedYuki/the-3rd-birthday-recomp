@@ -769,7 +769,7 @@ static int pick_save(uint32_t param, uint32_t mode, const char *game, char *save
     int sel = best >= 0 ? best : 0;
     const char *title = mode == SD_LISTSAVE ? "Save" : mode == SD_LISTDELETE ? "Delete" : "Load";
     for (;;) {
-        const int r = gui_dialog(title, items, n, dets, &sel, "X / Enter: select     Z / Backspace: back");
+        const int r = gui_dialog(title, items, n, dets, &sel, NULL);
         if (r < 0) return -1;
         if (r == 0) return 1;
         char sdir[MAX_PATH];

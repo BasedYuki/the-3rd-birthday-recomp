@@ -40,9 +40,11 @@ void sdl3vk_toast(const char *msg, int ms);
 
 /* Settings menu support. Navigation events since the last call (bit mask), from the keyboard
  * (Esc toggles, arrows, Enter/Space/X, Backspace/Z) and the gamepad (Back+Start or Guide
- * toggles, D-pad, A, B). */
+ * toggles, D-pad, A, B). The second line is for the save / load lists, which confirm and go back
+ * with the PSP's buttons: whatever is bound to Cross and Circle, and the Enter and Backspace keys. */
 enum { SDL3VK_MENU_UP = 1, SDL3VK_MENU_DOWN = 2, SDL3VK_MENU_LEFT = 4, SDL3VK_MENU_RIGHT = 8,
-       SDL3VK_MENU_OK = 16, SDL3VK_MENU_BACK = 32, SDL3VK_MENU_TOGGLE = 64, SDL3VK_MENU_CLEAR = 128 };
+       SDL3VK_MENU_OK = 16, SDL3VK_MENU_BACK = 32, SDL3VK_MENU_TOGGLE = 64, SDL3VK_MENU_CLEAR = 128,
+       SDL3VK_PSP_CROSS = 256, SDL3VK_PSP_CIRCLE = 512, SDL3VK_KEY_ENTER = 1024, SDL3VK_KEY_BACK = 2048 };
 int  sdl3vk_menu_events(void);
 /* Draw a centred menu panel over the game (n lines, sel highlighted; line 0 is the title).
  * n = 0 hides it. */
@@ -66,6 +68,7 @@ void sdl3vk_bind_capture(int action, int slot);   /* the next key / pad button p
 int  sdl3vk_bind_capturing(void);
 void sdl3vk_bind_clear(int action, int slot);
 void sdl3vk_bind_reset(void);
+const char *sdl3vk_bind_key_of(int circle);        /* the key bound to Circle / Cross, "" = none */
 int  sdl3vk_bind_report(void);                     /* the "Save bug report" action */
 /* Graphics card, driver, window and controller as text lines (bug reports, report.c). */
 void sdl3vk_report_info(char *out, int cap);
