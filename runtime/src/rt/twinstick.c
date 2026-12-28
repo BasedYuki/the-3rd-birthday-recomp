@@ -411,11 +411,10 @@ static void aim_release(void) {
  * second aim_check took the aim for a scope and gave it back to the stick (#31, any enemy around).
  * The game only takes enemies less than this angle above or below her (80 degrees); while the player
  * aims by hand the angle is next to nothing, so it finds none. */
-#define LOCK_ELEV_ADDR 0x08C337F4u
 #define LOCK_ELEV      1.39626336f
 static void lock_search(int on) {
-    const float v = rdf(LOCK_ELEV_ADDR);
-    if (on ? v == 1e-6f : fabsf(v - LOCK_ELEV) < 1e-4f) wrf(LOCK_ELEV_ADDR, on ? LOCK_ELEV : 1e-6f);
+    const float v = rdf(ADDR_LOCK_ELEV);
+    if (on ? v == 1e-6f : fabsf(v - LOCK_ELEV) < 1e-4f) wrf(ADDR_LOCK_ELEV, on ? LOCK_ELEV : 1e-6f);
 }
 
 /* Aim along the camera: L aims wherever Aya faces, and turning the camera doesn't turn her.
@@ -633,7 +632,7 @@ static int s_view_ok = 0;
  * hits. Our modern / centred camera looks along another line (its own direction, over the
  * shoulder), so the game's sweep missed the walls ours ran into. The sweep is given our line
  * instead; how far the game then lets its eye go (s_col_*) shortens our camera the same way. */
-#define COLLIDE_RA 0x08AC1548u
+#define COLLIDE_RA ADDR_COLLIDE_RA
 #define WALL_IN_TC  0.05f     /* seconds: towards Aya when a wall gets in the way */
 #define WALL_OUT_TC 0.20f     /* and back out once it is gone */
 static float s_col_start[3], s_col_len = 0.0f, s_col_nominal = 0.0f;
@@ -1187,10 +1186,18 @@ static void lock_log(void) {
             s_ticks - s_l_tick, lock, first, MEM_R32(s_aya + 0x1580u), c, MEM_R32(ADDR_CAMERA_PTR), a, s_view_look, atan2f(rdf(s_aya + 0x13a0), rdf(s_aya + 0x13a8)), rdf(s_aya + 0x13a4),
             atan2f(rdf(s_aya + 0x40), rdf(s_aya + 0x48)), rdf(s_aya + 0x1340), rdf(s_aya + 0x1344), rdf(s_aya + 0x1348), rdf(s_aya + 0x2f0), rdf(s_aya + 0x2f4), rdf(s_aya + 0x2f8), s_aim_moved, MEM_R32(s_aya + 0xf80u));
     if (lock != plock || (first && !pf)) {
-        const uint32_t m = MEM_R32(0x08C3C64Cu), end = m >= 0x08800000u && m < 0x0A000000u - 0x100u ? MEM_R32(m + 0xF8u) : 0;
+        const uint32_t m = MEM_R32(ADDR_GAME_PTR), end = m >= 0x08800000u && m < 0x0A000000u - 0x100u ? MEM_R32(m + 0xF8u) : 0;
         if (end >= 0x08800000u && end < 0x0A000000u - 16u) lock_log_node(MEM_R32(end + 4u), e, a, 0);
     }
     plock = lock; pf = first;
+}
+
+/* The hook addresses depend on the release that is running, so they can't be case labels. */
+enum { H_NONE, H_CAMERA_DERIVE, H_CAMERA_COPY, H_CAM_COLLIDE, H_PLAYER_POSE, H_MAT_FROM_YAW };
+static int hook_id(uint32_t addr) {
+    return addr == HOOK_CAMERA_DERIVE ? H_CAMERA_DERIVE : addr == HOOK_CAMERA_COPY ? H_CAMERA_COPY :
+           addr == HOOK_CAM_COLLIDE ? H_CAM_COLLIDE : addr == HOOK_PLAYER_POSE ? H_PLAYER_POSE :
+           addr == HOOK_MAT_FROM_YAW ? H_MAT_FROM_YAW : H_NONE;
 }
 
 int sr_func_hook(CpuState *s, uint32_t addr) {
@@ -1220,13 +1227,13 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
     }
     if (addr == HOOK_PLAYER_POSE) lock_log();
     if (!s_on) return 0;
-    switch (addr) {
-    case HOOK_CAMERA_DERIVE:   /* a0 = camera object base (logic camera) */
+    switch (hook_id(addr)) {
+    case H_CAMERA_DERIVE:   /* a0 = camera object base (logic camera) */
         s_hook_tick = s_ticks;
         if (!s_suspended && s->r[4] == MEM_R32(ADDR_CAMERA_PTR) + ADDR_CAMERA_EYE_OFF - 0x10u)
             rotate_camera(s->r[4], "logic camera");
         break;
-    case HOOK_CAMERA_COPY:     /* copy(dst = a0, src = a1): the view camera's source */
+    case H_CAMERA_COPY:     /* copy(dst = a0, src = a1): the view camera's source */
         s_hook_tick = s_ticks;
         if (s->r[4] == MEM_R32(ADDR_VIEWCAM_PTR) && s->r[5] != s->r[4]) {
             /* Aya can start aiming after this frame's pad read, and the aim camera is live at once:
@@ -1300,10 +1307,10 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             }
         }
         break;
-    case HOOK_CAM_COLLIDE:     /* a1 = start, a2 = offset to the eye (follow camera's wall sweep) */
+    case H_CAM_COLLIDE:     /* a1 = start, a2 = offset to the eye (follow camera's wall sweep) */
         cam_collide(s);
         break;
-    case HOOK_PLAYER_POSE:     /* a0 = Aya's object */
+    case H_PLAYER_POSE:     /* a0 = Aya's object */
         s_aya = s->r[4]; s_aya_tick = s_ticks ? s_ticks : 1;
         {   /* SR_FACEWATCH=1: report the code that writes her facing (debugging movement) */
             static int fw = -1; if (fw < 0) fw = getenv("SR_FACEWATCH") ? 1 : 0;
@@ -1312,7 +1319,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             if (rw == 1 && s_aya) { extern void sr_readwatch_set(uint32_t, uint32_t); extern int g_sr_dbg; sr_readwatch_set(s_aya + 0xe88, 0x10); g_sr_dbg = 1; rw = 2; }
         }
         break;
-    case HOOK_MAT_FROM_YAW:    /* a0 = object, $f13 = its facing */
+    case H_MAT_FROM_YAW:    /* a0 = object, $f13 = its facing */
         if (s->r[4] != s_aya || !s_aya) break;
         if (s_aiming && aim_flag()) s_pose_tick = s_ticks ? s_ticks : 1;
         if (!s_free_aim || !s_aiming || s_aim_stick || !aim_flag()) { aim_release(); break; }   /* the game keeps the facing from her matrix */

@@ -11,6 +11,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include "recomp.h"
+#define GAME_ADDRS_TABLE
 #include "game_addrs.h"
 #ifndef SR_VERSION
 #define SR_VERSION "0.0.0"
@@ -173,41 +174,40 @@ static void seed_from_init(const char *trace_path, CpuState *s) {
     if (!found) { fprintf(stderr, "no '# init' in %s\n", trace_path); exit(2); }
 }
 
-/* The game program prepared from the player's disc (image.bin) must be the one the port was made
- * for: the US release ULUS10567, version 1.00. Another release or a modified program builds
- * fine but crashes at once (issue #10), so say so instead. "Start anyway" is remembered in
- * launch.cfg for this image (Prepare rewrites launch.cfg). */
-#define IMAGE_SIZE 4913600L
-#define IMAGE_FNV  "c598c561ba3bd1f2"   /* FNV-1a 64 of image.bin from that release */
-static int image_id(const char *path, char hex[17]) {
-    FILE *f = fopen(path, "rb");
-    if (!f) return 0;
+/* Which release is this? Its game program (image.bin, prepared from the player's disc) tells: the
+ * addresses the runtime uses (g_game, game_addrs.h) are chosen by its size and FNV-1a 64. Returns 0
+ * for a program that is none of the known ones (another release, or a modified one). */
+static int select_game(const uint8_t *img, uint32_t size, uint64_t *id) {
     uint64_t h = 0xcbf29ce484222325ull;
-    static unsigned char buf[1 << 16]; size_t n; long total = 0;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
-        for (size_t i = 0; i < n; i++) h = (h ^ buf[i]) * 0x100000001b3ull;
-        total += (long)n;
-    }
-    fclose(f);
-    snprintf(hex, 17, "%016llx", (unsigned long long)h);
-    if (total != IMAGE_SIZE) hex[0] = 'x';             /* another size: never the expected id */
-    return 1;
+    for (uint32_t i = 0; i < size; i++) h = (h ^ img[i]) * 0x100000001b3ull;
+    *id = h;
+    for (int k = 0; k < GAME_COUNT; k++)
+        if (size == k_games[k].image_size && h == k_games[k].image_fnv) { g_game = &k_games[k]; return 1; }
+    for (int k = 0; k < GAME_COUNT; k++)       /* changed, but still of that release: the best guess */
+        if (size == k_games[k].image_size) { g_game = &k_games[k]; break; }
+    return 0;
 }
 
-static void image_check(const char *image, const char *accepted) {
-    char hex[17] = "";
-    if (!image_id(image, hex) || !strcmp(hex, IMAGE_FNV) || !strcmp(hex, accepted)) return;
-    fprintf(stderr, "image: %s (id %s) is not the ULUS10567 v1.00 program\n", image, hex);
-    if (getenv("SR_OFFSCREEN")) return;                  /* tests: no dialog */
-    if (MessageBoxA(NULL, "This game was prepared from a disc image that is not the US release of\n"
-                    "The 3rd Birthday (ULUS10567, version 1.00), or the game program in it was changed.\n\n"
-                    "The port is made for that release only: it will most likely close right away.\n"
-                    "Use the launcher to choose your USA disc image and press Prepare game again.\n\n"
-                    "Start anyway?", "The 3rd Birthday", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES)
-        exit(1);
+/* An unknown release builds fine but mostly crashes at once (issue #10), so say so instead. "Start
+ * anyway" is remembered in launch.cfg for this image (Prepare rewrites launch.cfg). ask: started by
+ * a double-click or the launcher, not by a test with its own arguments. */
+static void game_check(const uint8_t *img, uint32_t size, const char *accepted, int ask) {
+    uint64_t id; char hex[17];
+    if (select_game(img, size, &id)) { fprintf(stderr, "game: %s\n", g_game->name); return; }
+    snprintf(hex, sizeof(hex), "%016llx", (unsigned long long)id);
+    fprintf(stderr, "game: unknown program (id %s, %u bytes), using the addresses of %s\n", hex, size, g_game->name);
+    if (!ask || !strcmp(hex, accepted) || getenv("SR_OFFSCREEN")) return;   /* tests: no dialog */
+    char msg[900]; int n = snprintf(msg, sizeof(msg), "This game was prepared from a disc image the port doesn't know, or the game\n"
+                                    "program in it was changed. It is made for these releases of The 3rd Birthday:\n\n");
+    for (int k = 0; k < GAME_COUNT; k++) n += snprintf(msg + n, sizeof(msg) - (size_t)n, "    %s\n", k_games[k].name);
+    snprintf(msg + n, sizeof(msg) - (size_t)n, "\nIt will most likely close right away. Use the launcher to choose one of those disc\n"
+             "images and press Prepare game again.\n\nStart anyway?");
+    if (MessageBoxA(NULL, msg, "The 3rd Birthday", MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2) != IDYES) exit(1);
     FILE *f = fopen("launch.cfg", "a");
     if (f) { fprintf(f, "image_accepted=%s\n", hex); fclose(f); }
 }
+
+static char s_accepted[24];                 /* launch.cfg image_accepted= */
 
 /* Started with no arguments (a double-click, a shortcut): run the game from the executable's
  * folder. launch.cfg (written by scripts/build.sh) holds "image=", "base=", "entry=" and
@@ -215,7 +215,7 @@ static void image_check(const char *image, const char *accepted) {
  * is used. Logs go to run.err / run.out, and a console window opened only for us is closed. */
 static int launch_defaults(int *pargc, char ***pargv) {
     static char exe[MAX_PATH], image[MAX_PATH] = "image.bin", base[32] = "08804000", entry[32] = "",
-                iso[MAX_PATH] = "", accepted[24] = "";
+                iso[MAX_PATH] = "";
     static char *args[9];
     GetModuleFileNameA(NULL, exe, sizeof(exe));
     char dir[MAX_PATH]; snprintf(dir, sizeof(dir), "%s", exe);
@@ -230,7 +230,7 @@ static int launch_defaults(int *pargc, char ***pargv) {
         else if (!strncmp(line, "base=", 5)) snprintf(base, sizeof(base), "%s", line + 5);
         else if (!strncmp(line, "entry=", 6)) snprintf(entry, sizeof(entry), "%s", line + 6);
         else if (!strncmp(line, "iso=", 4)) snprintf(iso, sizeof(iso), "%s", line + 4);
-        else if (!strncmp(line, "image_accepted=", 15)) snprintf(accepted, sizeof(accepted), "%s", line + 15);
+        else if (!strncmp(line, "image_accepted=", 15)) snprintf(s_accepted, sizeof(s_accepted), "%s", line + 15);
     }
     fclose(f);
     if (!entry[0]) return 0;
@@ -265,7 +265,6 @@ static int launch_defaults(int *pargc, char ***pargv) {
             }
     }
     freopen("run.err", "w", stderr);
-    image_check(image, accepted);
     freopen("run.out", "w", stdout);
     setvbuf(stderr, NULL, _IONBF, 0);   /* the log is complete even after a crash */
     {   /* a console window that exists only for this process (double-click): close it */
@@ -282,6 +281,7 @@ static int launch_defaults(int *pargc, char ***pargv) {
 int main(int argc, char **argv) {
     uint32_t entry;
     const char *ref_trace, *out;
+    const int plain = argc == 1;
     if (argc == 1 && !launch_defaults(&argc, &argv)) {
         MessageBoxA(NULL, "launch.cfg is missing next to the game executable.\nBuild the game with scripts/build.ps1.",
                     "The 3rd Birthday", MB_ICONERROR);
@@ -301,6 +301,7 @@ int main(int argc, char **argv) {
     if (argc >= 7 && strcmp(argv[1], "--image") == 0) {
         long len;
         uint8_t *img = read_file(argv[2], &len);
+        game_check(img, (uint32_t)len, s_accepted, plain);
         uint32_t base = (uint32_t)strtoul(argv[3], NULL, 16);
         entry = (uint32_t)strtoul(argv[4], NULL, 16);
         ref_trace = argv[5];

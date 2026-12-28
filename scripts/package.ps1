@@ -43,7 +43,8 @@ foreach ($f in 'image.bin', 'game.dll', 'launch.cfg', 'init.trace') {
 @"
 The 3rd Birthday - PC port v$version
 
-You need your own disc image of The 3rd Birthday (USA, ULUS10567), as an .iso file.
+You need your own disc image of The 3rd Birthday, as an .iso file: the US release (ULUS10567)
+or the Japanese one with the Chinese translation (ULJM05798, version 1.01).
 Nothing from the game is included here.
 
 1. Extract this folder somewhere permanent (for example C:\Games\The3rdBirthday).
@@ -72,7 +73,8 @@ Not tested yet (see the README on GitHub):
 - Antivirus programs may block "Prepare game" (it runs a compiler and makes game.dll);
   if it fails, allow this folder in your antivirus.
 - Extract somewhere you can write to (not Program Files).
-- Only the US disc image (ULUS10567) as a plain .iso; no EU/JP versions, no .cso/.chd.
+- Only those disc images (ULUS10567, ULJM05798) as a plain .iso; no EU version, no .cso/.chd.
+- The launcher's "Unlock all extras" is for the US release only.
 - The whole game has not been played start to finish yet.
 Problems: https://github.com/BasedYuki/the-3rd-birthday-recomp/issues
   (press F9 in the game when something goes wrong and attach the files from the new folder in

@@ -3,6 +3,7 @@
 
 [disc]
 disc_id      = "ULUS10567"
+region       = "US"
 title        = "The 3rd Birthday"
 disc_version = "1.00"
 app_ver      = "01.00"
@@ -23,6 +24,10 @@ decrypted_size       = 5664064
 elf_type             = 0xFFA0          # relocatable PRX, loaded at a base chosen by the kernel
 entry                = 0x002F5774      # relative to load base
 module_info_offset   = 0x0041605C      # file offset (first phdr p_paddr)
+# The relocated program (image.bin, tools/prxload.py at 0x08804000): how the runtime recognises this
+# release when it starts (FNV-1a 64).
+image_size           = 4913600
+image_fnv            = "c598c561ba3bd1f2"
 
 [assets]
 archive = "/PSP_GAME/USRDIR/3rd.pkg"   # 1345484800 bytes, all game data
@@ -51,13 +56,23 @@ camera_fov_off    = 0x60   # float radians (0.6981 = 40 deg)
 # A second camera object with the same layout starting 0x10 earlier (eye at +0x10): the one
 # the rendered view follows (changing only the camera above moves the logic, not the picture).
 viewcam_ptr       = 0x08C3C58C
-# Cheats (runtime/src/rt/cheats.c), from the CWCheat database (offsets from 0x08800000: the
-# codes' 0x014AAB0C / 0x014AB904 are PSP 0x09CAAB0C / 0x09CAB904). These sit in the game's heap,
-# which in this port starts 0x600 higher than on a PSP / in PPSSPP (its kernel allocates a little
-# differently; texture keys show the same shift), so the port's addresses are PSP + 0x600.
-# Found by searching RAM for the save's BP (5880) in the CTI hub: 0x09CABF04.
-liberation_gauge  = 0x09CAB10C   # float, 1000 = full   (PSP 0x09CAAB0C)
-bp                = 0x09CABF04   # u32, BP (points to buy weapons)   (PSP 0x09CAB904)
+# Global pointer to the game's main state object (in the heap; 0 while there is none). Also used
+# by SR_LOCKLOG. The object is at 0x09CA21C0: BP found by searching RAM for the save's BP (5880)
+# in the CTI hub, 0x09CABF04, and the gauge at 0x09CAB10C (CWCheat codes + 0x600) both fit.
+game_ptr          = 0x08C3C64C
+# Fields of it, for the cheats (runtime/src/rt/cheats.c). Aya's data starts at +0x340; the save
+# routine (US 0x08AC5458, CHN 0x08AC4B20) copies both fields from there, with the same offsets in
+# both releases. BP is what the shop compares prices with; the gauge is added to and clamped.
+liberation_off    = 0x8F4C   # float, 1000 = full
+bp_off            = 0x9D44   # u32, BP (points to buy weapons)
+
+collide_ra        = 0x08AC1548   # RA after the jal to cam_collide (call 0x08AC1544)
+# Lock-on search (twinstick.c lock_search): the largest elevation (float, 80 degrees in radians)
+# at which the game takes an enemy.
+lock_elev         = 0x08C337F4
+# Scene / checkpoint number of the live state (bug reports, report.c). In the heap; found by
+# comparing memory in scenes 22, 25, 27 and 35.
+scene             = 0x09CAD59C
 
 [hooks]
 # Functions whose entry calls sr_func_hook(s, addr) (codegen --hooks); emitted as HOOK_<NAME>.

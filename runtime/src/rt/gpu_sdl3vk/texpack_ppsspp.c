@@ -13,6 +13,7 @@
  * Not supported: .dds / .ktx2 images (PNG only), mipmap levels (level 0 only), [filtering],
  * the 512-row maxSeenV rule and palettes read from a render target. */
 
+#include "game_addrs.h"
 #include "../recomp.h"
 #include "../ge_shared.h"
 
@@ -180,12 +181,14 @@ static void scan_root(void) {   /* hash-named files in the pack's root: <16 hex>
     FindClose(hf);
 }
 
-/* Look for a PPSSPP pack in texdir or texdir/ULUS10567: a textures.ini, or (like PPSSPP without
+/* Look for a PPSSPP pack in texdir or texdir/<disc id> (ULUS10567...): a textures.ini, or (like PPSSPP without
  * one: quick hash) hash-named images, e.g. PPSSPP's own "Save new textures" output.
  * Returns the number of entries. */
 int ppx_init(const char *texdir) {
     char p[MAX_PATH + 32];
-    const char *subs[] = { "", "/ULUS10567", "/ULUS10567/new" };
+    char sub1[32], sub2[32];
+    snprintf(sub1, sizeof(sub1), "/%s", g_game->disc_id); snprintf(sub2, sizeof(sub2), "/%s/new", g_game->disc_id);
+    const char *subs[] = { "", sub1, sub2 };
     for (int i = 0; i < 3; i++) {
         snprintf(s_dir, sizeof(s_dir), "%s%s", texdir, subs[i]);
         snprintf(p, sizeof(p), "%s/textures.ini", s_dir);

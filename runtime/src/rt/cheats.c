@@ -3,24 +3,25 @@
  * Two kinds, both from the community CWCheat database for the US release (PPSSPP's cheat.db):
  *  - instruction patches (versions/<game>.toml [patches]): the recompiled code holds the original
  *    and the patched instruction and checks a flag in game.dll (sr_game_patch_flags) each time;
- *  - data cheats: a value written into the game's memory every vblank. Their addresses are in the
- *    game's heap, which in the port sits 0x600 higher than on a PSP (versions/<game>.toml says
- *    how they were found); each was checked against what the game itself shows. */
+ *  - data cheats: a value written into the game's memory every vblank. They are fields of the
+ *    game's main state object, which is in its heap: found through the global pointer to it
+ *    (versions/<game>.toml game_ptr), since heap addresses differ between releases. */
 
 #include "recomp.h"
 #include "game_addrs.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { K_PATCH, K_U32, K_F32 };
-static const struct { const char *id, *label; int kind, patch; uint32_t addr; uint32_t value; } k_cheat[] = {
+static const struct { const char *id, *label; int kind, patch; size_t off; uint32_t value; } k_cheat[] = {
     { "no_damage",      "No damage (infinite health)", K_PATCH, PATCH_NO_DAMAGE,    0, 0 },
     { "inf_ammo",       "Infinite ammo",               K_PATCH, PATCH_INF_AMMO,     0, 0 },
     { "inf_grenades",   "Infinite grenades",           K_PATCH, PATCH_INF_GRENADES, 0, 0 },
-    { "inf_liberation", "Infinite Liberation",         K_F32,   0, ADDR_LIBERATION_GAUGE, 0x447A0000u },   /* 1000.0 */
-    { "max_bp",         "Max BP (999,999)",            K_U32,   0, ADDR_BP,               999999u },
+    { "inf_liberation", "Infinite Liberation",         K_F32,   0, offsetof(GameAddrs, addr_liberation_off), 0x447A0000u },   /* 1000.0 */
+    { "max_bp",         "Max BP (999,999)",            K_U32,   0, offsetof(GameAddrs, addr_bp_off),         999999u },
 };
 enum { NCHEAT = sizeof(k_cheat) / sizeof(k_cheat[0]) };
 static int s_on[NCHEAT], s_loaded;
@@ -53,6 +54,12 @@ static void save(void) {
     fclose(f);
 }
 
+/* A field of the game's main state object, 0 while there is none (boot, title). */
+static uint32_t state_addr(uint32_t off) {
+    const uint32_t p = MEM_R32(ADDR_GAME_PTR);
+    return off && p >= 0x08800000u && p < 0x0A000000u - 0x10000u && !(p & 3u) ? p + off : 0;
+}
+
 /* every vblank (gui.c gui_vblank) */
 void sr_cheats_vblank(void) {
     if (!s_loaded) load();
@@ -60,7 +67,8 @@ void sr_cheats_vblank(void) {
         if (k_cheat[i].kind == K_PATCH) {
             if (g_patch_flags) g_patch_flags[k_cheat[i].patch] = (uint8_t)s_on[i];
         } else if (s_on[i]) {
-            MEM_W32(k_cheat[i].addr, k_cheat[i].value);
+            const uint32_t a = state_addr(*(const uint32_t *)((const char *)g_game + k_cheat[i].off));
+            if (a) MEM_W32(a, k_cheat[i].value);
         }
     }
 }

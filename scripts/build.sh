@@ -79,8 +79,9 @@ for st in vert frag; do
   fi
 done
 
-# Game addresses: versions/<game>.toml [addresses] -> ADDR_* defines (nothing hardcoded in C).
-python "$ROOT/tools/toml_addrs.py" "$ROOT/versions/$GAME.toml" "$OUT/game_addrs.h"
+# Game addresses of every release in versions/ (nothing hardcoded in C). The runtime picks the
+# running one by itself, so the exe is the same whatever $GAME is; game.dll is for $GAME.
+python "$ROOT/tools/toml_addrs.py" --table "$ROOT/versions" "$OUT/game_addrs.h"
 
 RT_SRCS=(recomp.c vfpu_interp.c hle.c hle_ext.c sched.c iso.c mpeg.c pgf.c gui.c audio.c h264_mf.c
          savedata.c osk_win.c driver.c ctrl_server.c atrac_hle.c sas_hle.c twinstick.c mods.c cheats.c update.c report.c gpu_sdl3vk/sdl3vk.c gpu_sdl3vk/ge_gpu.c gpu_sdl3vk/texpack_ppsspp.c)

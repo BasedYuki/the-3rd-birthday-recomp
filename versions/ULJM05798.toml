@@ -1,0 +1,119 @@
+# The 3rd Birthday — Japan (ULJM05798, disc image with the Chinese translation, version 1.01)
+# All game addresses for this release live here, never hardcoded in C.
+# Derived from versions/ULUS10567.toml by instruction-shape alignment of the two
+# decrypted EBOOTs (main code section): each US function was matched against the
+# CHN binary by masking immediates/jal targets, and the local delta (CHN-US,
+# consistent on both sides of every function) was applied. Data-segment globals
+# shift by a constant per section, checked against the lui/lw references; the
+# cheats go through game_ptr, as heap addresses differ. Entry check: US 0x2F5774 -> CHN
+# 0x2F4DFC (delta -0x978, as mapped).
+
+[disc]
+disc_id      = "ULJM05798"
+region       = "Japan / Chinese"
+title        = "The 3rd Birthday"
+disc_version = "1.01"
+app_ver      = "01.00"
+psp_system_ver = "6.31"
+iso_size     = 1466406912
+iso_sha256   = "448a90acdc7698270344ec14dd943da293084446ca5793acb0e2e8b1b68a15bc"
+iso_md5      = "3d36eec44702f8e455a237074fbb8645"
+
+[eboot]
+# /PSP_GAME/SYSDIR/EBOOT.BIN — encrypted, BOOT.BIN is an all-zero dummy
+module_name    = "pe"
+encrypted_size = 5660624
+elf_size       = 5660285
+psp_tag        = 0xD91613F0
+# Decrypted with the project's eboot_decrypt from the CHN ISO.
+decrypted_elf_sha256 = "6bedd7bea769e31dbe3fbb4ed0aa10765ae63e5f8784b8e264b4a633538b53fb"
+decrypted_size       = 5660624
+elf_type             = 0xFFA0          # relocatable PRX, loaded at a base chosen by the kernel
+entry                = 0x002F4DFC      # relative to load base
+module_info_offset   = 0x0041569C      # file offset (first phdr p_paddr)
+# The relocated program (image.bin, tools/prxload.py at 0x08804000): how the runtime recognises this
+# release when it starts (FNV-1a 64).
+image_size           = 4910976
+image_fnv            = "876e08eb66190b48"
+
+[assets]
+archive = "/PSP_GAME/USRDIR/3rd.pkg"   # game data archive (CHN build)
+index   = "/PSP_GAME/USRDIR/3rd.fsd"   # pkg index
+
+[functions]
+# name = 0x08xxxxxx   (filled in from Ghidra as they are identified)
+# camera_update =
+# projection_setup =
+
+[addresses]
+# Emitted as ADDR_<NAME> into build/<game>/game_addrs.h by tools/toml_addrs.py.
+# VRAM buffer of the glow (bloom) post effect: framebuffer address, not in the
+# image, so unchanged from the US build.
+glow_buffer = 0x04154000
+# Global pointer to the gameplay camera (an orbit camera). Found by its lui/lw references.
+camera_ptr        = 0x08C3BC20
+camera_eye_off    = 0x20   # vec3 eye position (derived)
+camera_target_off = 0x30   # vec3 look-at target
+camera_up_off     = 0x40   # vec3 up, (0,1,0) in gameplay
+camera_pitch_off  = 0x50   # float radians (negative = looking down)
+camera_yaw_off    = 0x54   # float radians
+camera_dist_off   = 0x58   # float orbit distance
+camera_fov_off    = 0x60   # float radians (0.6981 = 40 deg)
+# Second camera object with the same layout starting 0x10 earlier (eye at +0x10):
+# the one the rendered view follows. US 0x08C3C58C - 0xA40.
+viewcam_ptr       = 0x08C3BB4C
+# Global pointer to the game's main state object (in the heap; 0 while there is none). Also used
+# by SR_LOCKLOG. US 0x08C3C64C; 1205 matching code references agree.
+game_ptr          = 0x08C3BC0C
+# Fields of it, for the cheats (runtime/src/rt/cheats.c). Aya's data starts at +0x340; the save
+# routine (US 0x08AC5458, CHN 0x08AC4B20) copies both fields from there, with the same offsets in
+# both releases. BP is what the shop compares prices with; the gauge is added to and clamped.
+liberation_off    = 0x8F4C   # float, 1000 = full
+bp_off            = 0x9D44   # u32, BP (points to buy weapons)
+# Return address after the jal to cam_collide in the follow camera
+# (US call 0x08AC1544, RA 0x08AC1548; CHN call 0x08AC0C0C, RA 0x08AC0C10).
+collide_ra        = 0x08AC0C10
+# Lock-on search (twinstick.c lock_search): largest elevation, float 80 degrees in radians.
+# US 0x08C337F4 - 0xA40; the constant table around it is identical in both builds.
+lock_elev         = 0x08C32DB4
+# scene: in the heap, not located in this build yet (bug reports then say "not known").
+
+[hooks]
+# Functions whose entry calls sr_func_hook(s, addr) (codegen --hooks); emitted as HOOK_<NAME>.
+# Camera: derives pitch/yaw/distance from eye (a0+0x10) and target (a0+0x20) of the render
+# camera (a0 = *camera_ptr + 0x10); called from the camera setters near this function.
+camera_derive = 0x08B21018
+# Camera copy: copy(dst=a0, src=a1) of the camera fields from +0x10. The rendered view camera
+# (viewcam_ptr) is filled this way from another camera object every frame.
+camera_copy   = 0x08B1FDB0
+# Widescreen: camera projection setup. a0 = camera; reads its aspect ratio from a0+0x264
+# (the game stores 480/272 there just before the call) and builds the projection terms at +0xb0..
+cam_projection = 0x08BBA7D4
+# Widescreen: another camera setup, aspect ratio passed in $f13 (fov $f12, near $f14, far $f15).
+cam_setup      = 0x08B42BF4
+# Free aim. The game latches the aim direction when L is pressed (a unit vector at Aya + 0x13a0,
+# copy at +0x13b0; the stick then strafes); her aim point, the aim camera and the crosshair follow
+# it. Aya's facing (yaw, radians, same convention as the camera's look direction) is turned into
+# her root matrix every frame by mat_from_yaw(a0 = object, $f13 = yaw); while aiming the runtime
+# sets $f13 and the latched vector to the free-aim direction. player_pose(a0 = Aya's object)
+# reads that matrix back each frame: it tells which object is Aya.
+mat_from_yaw   = 0x088337AC
+player_pose    = 0x089759FC
+# The follow camera's wall sweep setup (a0 = query, a1 = start point, a2 = offset from it to the
+# eye, $f12 = radius); called from 0x08AC0C0C, then run by 0x08B146E8, the hit distance limits the
+# camera. Modern / centred camera styles give it their own line (twinstick.c cam_collide).
+cam_collide    = 0x08B12A14
+
+[patches]
+# Instruction patches the Esc menu's Cheats page switches on and off (codegen emits both the
+# original and the patched instruction, chosen by sr_patch_on[<index>] at run time).
+# No damage: the low-HP check loads max HP and stores it as the current HP.
+no_damage    = ["0x0896D3D4=0xC48E0370", "0x0896D3E0=0xE48E036C"]
+# Infinite ammo: the weapon's new ammo count (sw $s0, 0x38($a0)) is not stored.
+inf_ammo     = ["0x089705B4=0x00000000"]
+# Infinite grenades: the new grenade count (sw $s0, 0x1bc($v0)) is not stored.
+inf_grenades = ["0x089709F8=0x00000000"]
+# Widescreen culling: the camera rebuild builds its projection P and a copy Q for the
+# object visibility test; Q's x scale is focal * 2 / 480 (the PSP screen width). Q's x is
+# P's x instead (lwc1 $f0, 0($a3), $a3 = P), the same number at 480:272.
+ws_cull      = ["0x08B42F40=0xC4E00000"]

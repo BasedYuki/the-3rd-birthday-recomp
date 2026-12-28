@@ -16,6 +16,7 @@
 
 #define _CRT_SECURE_NO_WARNINGS
 #include "recomp.h"
+#include "game_addrs.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -416,10 +417,9 @@ static DWORD WINAPI writer(LPVOID arg) {
 
 /* The scene / checkpoint number of the game's live state (what a save holds at 0xB9D8, the number
  * the tests patch: 25 = first street), -1 when there is none. In the heap next to the BP counter
- * (versions/<game>.toml); found by comparing memory in scenes 22, 25, 27 and 35. Kept here because
- * versions/ is part of the kit. */
-#define ADDR_SCENE 0x09CAD59Cu
+ * (versions/<game>.toml "scene"; a release without it reports "not known"). */
 static int scene_now(void) {
+    if (!ADDR_SCENE) return -1;
     const uint32_t v = MEM_R32(ADDR_SCENE), hi = v >> 16;
     return (hi == 0 || hi == 0xFFFF) && (v & 0xFFFF) > 0 && (v & 0xFFFF) < 200 ? (int)(v & 0xFFFF) : -1;
 }
@@ -429,6 +429,7 @@ static void job_info(Job *j) {          /* on the game's thread */
     Buf b = {0}; char t[1200];
     sdl3vk_report_info(t, sizeof(t)); put(&b, t, strlen(t));
     const int sc = scene_now();
+    putf(&b, "Game:       %s\r\n", g_game->name);
     if (sc >= 0) putf(&b, "Scene:      %d\r\n", sc); else putf(&b, "Scene:      not known\r\n");
     if (s_view_age <= 4 && s_aya) putf(&b, "Aya:        %.0f %.0f %.0f\r\n", rdf(s_aya + 0x50), rdf(s_aya + 0x54), rdf(s_aya + 0x58));
     putf(&b, "Running:    %.1f minutes\r\n", (double)sched_vblank_count() / 3600.0);

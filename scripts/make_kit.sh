@@ -59,14 +59,14 @@ done
 
 # --- tools, headers, game data description ---
 mkdir -p "$OUT/tools" "$OUT/rt" "$OUT/versions" "$OUT/licenses"
-cp runtime/tools/{prxload,imports,analyze,codegen}.py tools/{split_recomp,toml_addrs,mods_gen,write_launch_cfg,prepare}.py "$OUT/tools/"
+cp runtime/tools/{prxload,imports,analyze,codegen}.py tools/{split_recomp,toml_addrs,mods_gen,write_launch_cfg,prepare,iso_info}.py "$OUT/tools/"
 ED=runtime/third_party/eboot_decrypt
 TMPO=$(mktemp -d)
 for c in AES SHA1 bn ec kirk_engine amctrl; do gcc -O2 -w -c $ED/libkirk/$c.c -o $TMPO/$c.o; done
 g++ -std=c++17 -O2 -w -I$ED/shim -I$ED $ED/eboot_decrypt.cpp $ED/PrxDecrypter.cpp $TMPO/*.o -static -s     -o "$OUT/tools/eboot_decrypt.exe"
 rm -rf $TMPO
 cp runtime/src/rt/recomp.h runtime/src/rt/game_glue.c "$OUT/rt/"
-cp versions/ULUS10567.toml "$OUT/versions/"
+cp versions/*.toml "$OUT/versions/"   # ULUS10567 (US) and ULJM05798 (JP/CHN); prepare.py picks by DISC_ID
 cp runtime/LICENSE "$OUT/licenses/THIS_PROJECT_GPL2.txt"
 cp $U/share/licenses/gcc/COPYING* "$OUT/licenses/" 2>/dev/null || true
 cat > "$OUT/licenses/README.txt" <<'EOF'

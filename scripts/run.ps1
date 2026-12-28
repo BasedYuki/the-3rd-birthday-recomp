@@ -14,8 +14,9 @@ if (-not (Test-Path $env:PSP_VFPU_TABLES)) {
 }
 New-Item -ItemType Directory -Force $env:SR_MEMSTICK | Out-Null
 
+$entry = ((Get-Content (Join-Path $out 'launch.cfg')) -match '^entry=')[0].Substring(6)   # differs per release
 $p = Start-Process -FilePath (Join-Path $out "$Game.exe") -WorkingDirectory $out -PassThru `
-    -ArgumentList '--image', 'image.bin', '08804000', '08AF9774', 'init.trace', 'none', '--gui' `
+    -ArgumentList '--image', 'image.bin', '08804000', $entry, 'init.trace', 'none', '--gui' `
     -RedirectStandardOutput (Join-Path $out 'run.out') -RedirectStandardError (Join-Path $out 'run.err')
 
 if ($Seconds -gt 0) {

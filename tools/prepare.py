@@ -22,8 +22,47 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-GAME = "ULUS10567"
+GAME = "ULUS10567"          # default; main() replaces it with the disc's DISC_ID when a
+                            # versions/<disc>.toml exists (ULJM05798 = JP/CHN build)
 BASE = 0x08804000
+
+
+def disc_id_of(iso_path):
+    """DISC_ID from PARAM.SFO (ULUS10567, ULJM05798, ...), or None if unreadable."""
+    try:
+        import iso_info
+        f = open(iso_path, "rb")
+        f.seek(16 * 2048)
+        pvd = f.read(2048)  # primary volume descriptor (sector 16)
+        if pvd[1:6] != b"CD001":
+            return None
+        import struct
+        root = pvd[156:156 + 34]
+        lba, size = struct.unpack_from("<I", root, 2)[0], struct.unpack_from("<I", root, 10)[0]
+        # walk directories looking for PSP_GAME/PARAM.SFO (same walk as iso_info.Iso)
+        stack = [(lba, size, "")]
+        while stack:
+            dlba, dsize, prefix = stack.pop()
+            f.seek(dlba * 2048); data = f.read(dsize); pos = 0
+            while pos < len(data):
+                rec_len = data[pos]
+                if rec_len == 0:
+                    pos = (pos // 2048 + 1) * 2048; continue
+                ext_lba, ext_size = struct.unpack_from("<I", data, pos + 2)[0], struct.unpack_from("<I", data, pos + 10)[0]
+                flags, name_len = data[pos + 25], data[pos + 32]
+                name = data[pos + 33:pos + 33 + name_len].decode("ascii", "replace").split(";")[0]
+                pos += rec_len
+                if name in ("\x00", "\x01"):
+                    continue
+                path = prefix + "/" + name
+                if flags & 2:
+                    stack.append((ext_lba, ext_size, path))
+                elif path.upper() == "/PSP_GAME/PARAM.SFO":
+                    f.seek(ext_lba * 2048)
+                    return iso_info.parse_sfo(f.read(ext_size)).get("DISC_ID")
+        return None
+    except Exception:
+        return None
 
 
 def progress(pct, text):
@@ -58,7 +97,12 @@ def main():
     syslib = [] if a.gcc else ["-L" + os.path.join(kit, "mingw", "lib")]
     if not a.gcc:   # the kit's compiler finds its own DLLs and programs through PATH
         os.environ["PATH"] = os.path.join(kit, "mingw", "bin") + os.pathsep + os.environ.get("PATH", "")
+    global GAME
+    did = disc_id_of(a.iso)
+    if did and os.path.exists(os.path.join(kit, "versions", did + ".toml")):
+        GAME = did
     toml = os.path.join(kit, "versions", f"{GAME}.toml")
+    progress(1, f"Disc {GAME}")
     work = os.path.join(game_dir, "build_tmp")
     gen = os.path.join(work, "gen")
     t0 = time.time()
@@ -123,7 +167,7 @@ def main():
     open(os.path.join(game_dir, "init.trace"), "w").write("# init r28=0 r4=0 r5=0\n")
     kit_id = open(os.path.join(kit, "kit_id.txt")).read().strip() if os.path.exists(os.path.join(kit, "kit_id.txt")) else "dev"
     with open(os.path.join(game_dir, "game_build.txt"), "w") as f:
-        f.write(f"kit={kit_id}\nhooks={hashlib.sha1(allhooks.encode()).hexdigest()}\n"
+        f.write(f"game={GAME}\nkit={kit_id}\nhooks={hashlib.sha1(allhooks.encode()).hexdigest()}\n"
                 f"built={time.strftime('%Y-%m-%d %H:%M')}\nseconds={int(time.time() - t0)}\n")
     shutil.rmtree(work, ignore_errors=True)
     progress(100, f"Done in {int(time.time() - t0) // 60} min {int(time.time() - t0) % 60} s")
