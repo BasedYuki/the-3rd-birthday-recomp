@@ -1,6 +1,7 @@
 # The 3rd Birthday — native PC port (static recompilation)
 
-A native Windows build of **The 3rd Birthday** (PSP, US release ULUS10567), made by
+A native Windows build of **The 3rd Birthday** (PSP, US release ULUS10567; also the
+Japanese release with the Chinese translation, ULJM05798), made by
 statically recompiling the game's MIPS code to C and running it on a native runtime
 with a Vulkan renderer. It is not an emulator: the game logic runs as compiled PC code.
 
@@ -25,7 +26,8 @@ is included in this repository or in the releases.
 1. Download `The3rdBirthday-<version>.zip` from the
    [Releases](https://github.com/BasedYuki/the-3rd-birthday-recomp/releases) page and extract it.
 2. Start `The 3rd Birthday.exe` (the launcher) and choose your own disc image of the game
-   (USA, ULUS10567, `.iso`).
+   (`.iso`; US ULUS10567 or Japanese / Chinese ULJM05798). Which one it is is recognised by
+   itself; after choosing the other one, press **Prepare game** again.
    Windows may show "Windows protected your PC" the first time, because the program isn't
    signed: click **More info**, then **Run anyway**.
 3. Press **Prepare game**. The game is built once, on your PC, from your disc (3-10 minutes;
@@ -53,8 +55,9 @@ run at full speed. Not tested yet, so these may give you trouble:
 - **Where you extract it.** Use a folder you can write to, such as `C:\Games\The3rdBirthday`
   or your Documents. Not `Program Files`: the launcher writes settings, saves and the
   prepared game next to itself.
-- **Only the US disc image** (ULUS10567) as a plain `.iso` works. The European and Japanese
-  versions and compressed images (`.cso`, `.chd`) aren't supported. Convert a `.cso` back to
+- **Only two disc images** work, as a plain `.iso`: US (ULUS10567) and the Japanese one with the
+  Chinese translation (ULJM05798, version 1.01), which has been tested much less. Other versions
+  and compressed images (`.cso`, `.chd`) aren't supported. Convert a `.cso` back to
   `.iso` first.
 - **Full playthroughs.** Every scene was checked by jumping to it, but the whole game hasn't
   been played from start to finish yet. Missions may still have bugs.
@@ -125,7 +128,7 @@ icon. Until a disc image is chosen, the background is dark red with the blood on
 - **Mouse camera**: click the game window and the mouse turns the camera (left button fires, right
   aims; Esc releases the mouse); smooth WASD turning
 - **Launcher** (`The 3rd Birthday.exe`): disc image, settings, save list with backup / restore,
-  unlock all extras, mods, update status, Play (see [The launcher](#the-launcher))
+  unlock all extras, mods, update status, Play, in English or Simplified Chinese (the in-game Esc menu follows; see [The launcher](#the-launcher))
 - **Update notice**: the game and the launcher tell you when a newer release is out
 - **Safe saves**: every save is written safely and the previous one is kept in `memstick/BACKUP/`
 - FPS counter, a glow (bloom) on/off switch, texture filtering (sharp or smooth, separately
@@ -186,7 +189,7 @@ The toolchain is MSYS2 UCRT64 (GCC, SDL3, Vulkan headers, glslc). See
 [`PLAN.md`](../PLAN.md) for the design decisions and a dated log of the work.
 `scripts/setup.ps1` sets up a fresh clone (MSYS2 packages, the program decrypted from your
 disc image) and builds; `scripts/build.ps1` rebuilds. The build makes `ULUS10567.exe` (the
-runtime, no game code) and `game.dll` (the game's code, recompiled). `scripts/package.ps1`
+runtime, no game code, the same for every release) and `game.dll` (the game's code, recompiled). `scripts/package.ps1`
 makes the release package (runtime, launcher, kit; checked to hold no game code) and
 `scripts/release.ps1` publishes it.
 

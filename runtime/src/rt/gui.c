@@ -371,6 +371,7 @@ void gui_vblank(void) {
 /* ---- in-game settings menu (Esc, or Back+Start on a controller) --------------------------
  * The game is paused while it is open: this loop keeps re-presenting the last frame with the
  * menu drawn over it and only returns when the menu closes. */
+#include "lang.h"
 static int s_input_block = 0;
 
 /* Controls page: every action with two keys and a controller button. Left/Right picks the
@@ -471,7 +472,7 @@ static void cheats_run(uint32_t fbaddr, int fmt, uint32_t stride) {
 }
 
 static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
-    enum { M_RESUME = 1, M_CONTROLS, M_CHEATS, M_CAMSTYLE, M_FREEAIM, M_ANALOG, M_SPEED, M_SPEEDY, M_INVX, M_INVY, M_RECENTER, M_RES, M_WIDE, M_FPS, M_SHOWFPS, M_GLOW, M_TEXFILT, M_UIFILT, M_UPSCALE, M_PROMPTS, M_INTRO, M_UPDATE, M_FULL, M_SHOT, M_REPORT, M_QUIT, M_COUNT };
+    enum { M_RESUME = 1, M_CONTROLS, M_CHEATS, M_LANG, M_CAMSTYLE, M_FREEAIM, M_ANALOG, M_SPEED, M_SPEEDY, M_INVX, M_INVY, M_RECENTER, M_RES, M_WIDE, M_FPS, M_SHOWFPS, M_GLOW, M_TEXFILT, M_UIFILT, M_UPSCALE, M_PROMPTS, M_INTRO, M_UPDATE, M_FULL, M_SHOT, M_REPORT, M_QUIT, M_COUNT };
     int sel = M_RESUME;
     const int active_scale = sdl3vk_render_scale();
     static int boot_cfg = -1;                      /* render_scale setting the game started with */
@@ -487,6 +488,8 @@ static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
         snprintf(buf[M_RESUME], 96, "Resume");
         snprintf(buf[M_CONTROLS], 96, "Controls...");
         snprintf(buf[M_CHEATS], 96, "Cheats...");
+        {   static const char *const ln[3] = { "Auto (as Windows)", "English", "简体中文" };   /* lang.c translates the lines */
+            snprintf(buf[M_LANG], 96, "Language:  %s", ln[sr_lang_get()]); }
         {   static const char *const cs[3] = { "Classic (orbit, returns behind Aya)", "Modern (over the shoulder, free look)",
                                                "Centred (Aya in the middle, free look)" };
             snprintf(buf[M_CAMSTYLE], 96, "Camera style:  %s", cs[(int)sr_twinstick_setting(SR_TS_STYLE) % 3]); }
@@ -541,6 +544,7 @@ static void menu_run(uint32_t fbaddr, int fmt, uint32_t stride) {
             case M_RESUME: if (ev & SDL3VK_MENU_OK) goto done; break;
             case M_CONTROLS: if (ev & SDL3VK_MENU_OK) controls_run(fbaddr, fmt, stride); break;
             case M_CHEATS: if (ev & SDL3VK_MENU_OK) cheats_run(fbaddr, fmt, stride); break;
+            case M_LANG: sr_lang_set((sr_lang_get() + (dir > 0 ? 1 : 2)) % 3); break;
             case M_CAMSTYLE: sr_twinstick_set(SR_TS_STYLE, (float)(((int)sr_twinstick_setting(SR_TS_STYLE) + (dir > 0 ? 1 : 2)) % 3)); break;
             case M_FREEAIM: sr_twinstick_set(SR_TS_FREE_AIM, sr_twinstick_setting(SR_TS_FREE_AIM) == 0.0f); break;
             case M_ANALOG: sr_twinstick_set(SR_TS_ANALOG_MOVE, sr_twinstick_setting(SR_TS_ANALOG_MOVE) == 0.0f); break;

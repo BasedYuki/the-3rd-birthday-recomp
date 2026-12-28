@@ -99,13 +99,15 @@ static void cd_fill(void) {
     const int sel = (int)SendMessageA(s_cd_list, LVM_GETNEXTITEM, (WPARAM)-1, LVNI_SELECTED);
     SendMessageA(s_cd_list, LVM_DELETEALLITEMS, 0, 0);
     for (int a = 0; a < NCTL; a++) {
-        LVITEMA it = {0}; it.mask = LVIF_TEXT; it.iItem = a; it.pszText = (char *)k_ctl[a].label;
-        SendMessageA(s_cd_list, LVM_INSERTITEMA, 0, (LPARAM)&it);
+        LVITEMW it = {0}; it.mask = LVIF_TEXT; it.iItem = a; it.pszText = ui_w(k_ctl[a].label);
+        SendMessageW(s_cd_list, LVM_INSERTITEMW, 0, (LPARAM)&it);
+        free(it.pszText);
         const char *col[3] = { s_cd_key[a][0][0] ? s_cd_key[a][0] : "-", s_cd_key[a][1][0] ? s_cd_key[a][1] : "-",
                                s_cd_padn[a][0] ? pad_shown(s_cd_padn[a]) : "-" };
         for (int j = 0; j < 3; j++) {
-            it.iSubItem = j + 1; it.pszText = (char *)col[j];
-            SendMessageA(s_cd_list, LVM_SETITEMTEXTA, (WPARAM)a, (LPARAM)&it);
+            it.iSubItem = j + 1; it.pszText = ui_w(col[j]);
+            SendMessageW(s_cd_list, LVM_SETITEMTEXTW, (WPARAM)a, (LPARAM)&it);
+            free(it.pszText);
         }
     }
     if (sel >= 0) {
@@ -121,7 +123,7 @@ static void cd_show_pad(void) {
     SendMessageA(s_cd_pad, CB_SETCURSEL, (WPARAM)idx, 0);
     EnableWindow(s_cd_pad, a >= 0);
 }
-static void cd_status(const char *t) { SetWindowTextA(s_cd_status, t); }
+static void cd_status(const char *t) { ui_set(s_cd_status, t); }
 static void cd_assign_key(const char *name) {   /* a key / mouse button leaves any other action */
     const int a = cd_sel();
     if (a < 0 || s_cd_cap < 0) return;
@@ -129,7 +131,7 @@ static void cd_assign_key(const char *name) {   /* a key / mouse button leaves a
         if (!_stricmp(s_cd_key[i][k], name)) s_cd_key[i][k][0] = 0;
     snprintf(s_cd_key[a][s_cd_cap], 32, "%s", name);
     s_cd_cap = -1;
-    char t[128]; snprintf(t, sizeof(t), "%s: %s", k_ctl[a].label, name); cd_status(t);
+    char t[128]; snprintf(t, sizeof(t), "%s: %s", T(k_ctl[a].label), T(name)); cd_status(t);
     cd_fill();
 }
 /* called from the launcher's message loop: while waiting, keys and mouse buttons become the binding */
@@ -224,12 +226,11 @@ static LRESULT CALLBACK cd_proc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     }
     case WM_CLOSE: cd_close(); return 0;
     }
-    return DefWindowProcA(w, m, wp, lp);
+    return DefWindowProcW(w, m, wp, lp);
 }
 
 static HWND cd_mk(const char *cls, const char *text, DWORD style, int x, int y, int w, int h, int id) {
-    HWND c = CreateWindowExA(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), s_cd,
-                             (HMENU)(INT_PTR)id, GetModuleHandleA(NULL), NULL);
+    HWND c = ui_create(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), s_cd, id);
     SendMessageA(c, WM_SETFONT, (WPARAM)s_font, TRUE);
     return c;
 }
@@ -238,19 +239,19 @@ static void controls_dialog(void) {
     static int reg = 0;
     if (!reg) {
         INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_LISTVIEW_CLASSES }; InitCommonControlsEx(&ic);
-        WNDCLASSA wc = {0};
-        wc.lpfnWndProc = cd_proc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = "ThirdBirthdayControls";
+        WNDCLASSW wc = {0};
+        wc.lpfnWndProc = cd_proc; wc.hInstance = GetModuleHandleA(NULL); wc.lpszClassName = L"ThirdBirthdayControls";
         wc.hCursor = LoadCursor(NULL, IDC_ARROW);
-        RegisterClassA(&wc); reg = 1;
+        RegisterClassW(&wc); reg = 1;
     }
     const int CW = 660, CH = 600;
     RECT r = { 0, 0, S(CW), S(CH) }, pr;
     AdjustWindowRect(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE);
     GetWindowRect(s_win, &pr);
     const int ww = r.right - r.left, wh = r.bottom - r.top;
-    s_cd = CreateWindowExA(WS_EX_DLGMODALFRAME, "ThirdBirthdayControls", "Change buttons", WS_POPUP | WS_CAPTION | WS_SYSMENU,
+    s_cd = ui_create(WS_EX_DLGMODALFRAME, "ThirdBirthdayControls", "Change buttons", WS_POPUP | WS_CAPTION | WS_SYSMENU,
                            pr.left + (pr.right - pr.left - ww) / 2, pr.top + (pr.bottom - pr.top - wh) / 2, ww, wh,
-                           s_win, NULL, GetModuleHandleA(NULL), NULL);
+                           s_win, 0);
     s_cd_list = cd_mk(WC_LISTVIEWA, "", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP,
                       14, 14, CW - 28, 400, CD_LIST);
     SendMessageA(s_cd_list, LVM_SETEXTENDEDLISTVIEWSTYLE, 0, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
@@ -259,15 +260,16 @@ static void controls_dialog(void) {
     static const char *const head[4] = { "Action", "Key", "Key", "Controller" };
     static const int cw[4] = { 190, 140, 140, 130 };
     for (int i = 0; i < 4; i++) {
-        LVCOLUMNA c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = (char *)head[i]; c.cx = S(cw[i]);
-        SendMessageA(s_cd_list, LVM_INSERTCOLUMNA, (WPARAM)i, (LPARAM)&c);
+        LVCOLUMNW c = {0}; c.mask = LVCF_TEXT | LVCF_WIDTH; c.pszText = ui_w(head[i]); c.cx = S(cw[i]);
+        SendMessageW(s_cd_list, LVM_INSERTCOLUMNW, (WPARAM)i, (LPARAM)&c);
+        free(c.pszText);
     }
     cd_mk("BUTTON", "Set key 1", BS_OWNERDRAW | WS_TABSTOP, 14, 426, 110, 30, CD_SET1);
     cd_mk("BUTTON", "Set key 2", BS_OWNERDRAW | WS_TABSTOP, 132, 426, 110, 30, CD_SET2);
     cd_mk("BUTTON", "Clear", BS_OWNERDRAW | WS_TABSTOP, 250, 426, 80, 30, CD_CLEAR);
     cd_mk("STATIC", "Controller:", 0, 356, 432, 80, 20, 0);
     s_cd_pad = cd_mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP, 440, 428, CW - 454, 300, CD_PAD);
-    for (int i = 0; i < NPADB; i++) SendMessageA(s_cd_pad, CB_ADDSTRING, 0, (LPARAM)k_padb[i][1]);
+    for (int i = 0; i < NPADB; i++) ui_add(s_cd_pad, CB_ADDSTRING, k_padb[i][1]);
     s_cd_status = cd_mk("STATIC", "Select an action, then Set key and press a key or click a mouse button "
                                   "(or double-click the action).", 0, 14, 470, CW - 28, 40, 0);
     cd_mk("STATIC", "Mouse buttons work while the mouse is captured in the game (click the game window). "

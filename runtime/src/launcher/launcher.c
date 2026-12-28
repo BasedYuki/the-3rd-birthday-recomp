@@ -26,8 +26,15 @@
 #endif
 #define REPO "BasedYuki/the-3rd-birthday-recomp"
 #define REPO_W L"BasedYuki/the-3rd-birthday-recomp"
-#define GAME_EXE "ULUS10567.exe"
-#define GAME_ID "ULUS-10567"
+#define GAME_EXE "ULUS10567.exe"           /* runs every release below (it looks at image.bin) */
+
+/* The releases the port knows (versions/<id>.toml). */
+static const struct { const char *id, *umd, *name; } k_disc[] = {
+    { "ULUS10567", "ULUS-10567", "US" },
+    { "ULJM05798", "ULJM-05798", "Japan / Chinese" },
+};
+#define NDISC ((int)(sizeof(k_disc) / sizeof(k_disc[0])))
+#define DISCS_TEXT "ULUS10567 (US) or ULJM05798 (Japan / Chinese)"
 
 /* ---- small config files ------------------------------------------------------------------ */
 
@@ -88,24 +95,38 @@ static void cfg_set_int(const char *file, const char *key, int v, int spaced) {
     char b[32]; snprintf(b, sizeof(b), "%d", v); cfg_write(file, key, b, spaced);
 }
 
+#include "lang.h"
+
 /* ---- disc image ---------------------------------------------------------------------------- */
 
 static char s_iso[MAX_PATH];
 
-/* The US release: "ULUS-10567" appears in UMD_DATA.BIN near the start of the disc. */
-static int iso_is_game(const char *path) {
+/* Which release (index in k_disc, -1 = none of them): its id, "ULUS-10567", is in UMD_DATA.BIN near
+ * the start of the disc. The answer for the last file is kept. */
+static int iso_disc(const char *path) {
+    static char last[MAX_PATH]; static int last_disc = -1;
+    if (last[0] && !strcmp(last, path)) return last_disc;
     FILE *f = fopen(path, "rb");
-    if (!f) return 0;
+    if (!f) return -1;
     static char buf[1 << 20];
-    int ok = 0;
-    for (int chunk = 0; chunk < 8 && !ok; chunk++) {
+    int disc = -1;
+    for (int chunk = 0; chunk < 8 && disc < 0; chunk++) {
         size_t n = fread(buf, 1, sizeof(buf), f);
-        for (size_t i = 0; i + 10 <= n; i++) if (buf[i] == 'U' && !memcmp(buf + i, GAME_ID, 10)) { ok = 1; break; }
+        for (size_t i = 0; i + 10 <= n && disc < 0; i++)
+            if (buf[i] == 'U')
+                for (int d = 0; d < NDISC; d++) if (!memcmp(buf + i, k_disc[d].umd, 10)) { disc = d; break; }
         if (n < sizeof(buf)) break;
     }
     fclose(f);
-    return ok;
+    snprintf(last, sizeof(last), "%s", path); last_disc = disc;
+    return disc;
 }
+/* A save folder of the game, any release; the 200 MB install data has none of the player's. */
+static int is_game_save(const char *dir) {
+    for (int d = 0; d < NDISC; d++) if (!strncmp(dir, k_disc[d].id, 9)) return 1;
+    return 0;
+}
+static int is_install_data(const char *dir) { return is_game_save(dir) && !strcmp(dir + 9, "DATA"); }
 static void iso_find(void) {
     s_iso[0] = 0;
     char v[MAX_PATH];
@@ -183,7 +204,7 @@ static DWORD WINAPI update_thread(void *arg) {
 /* ---- saves --------------------------------------------------------------------------------- */
 
 #define MS "memstick"
-static char s_saves[32][64];               /* folder names, ULUS10567... */
+static char s_saves[32][64];               /* folder names, <disc id>... */
 static int  s_nsaves = 0;
 
 /* PARAM.SFO string value */
@@ -234,7 +255,7 @@ enum {
     ID_MOUSE, ID_MOUSESENS, ID_MOUSEINV, ID_KBDSMOOTH,
     ID_SAVES, ID_SAVE_OPEN, ID_SAVE_BACKUP, ID_SAVE_RESTORE,
     ID_TEXPACKS, ID_TEXDUMP, ID_PATCHES, ID_PATCH_TOGGLE, ID_MODS_OPEN,
-    ID_RELEASES, ID_UNLOCK, ID_PROGRESS, ID_MOUSEBTN, ID_CTLDLG, ID_CAMSTYLE, ID_UPDATE,
+    ID_RELEASES, ID_UNLOCK, ID_PROGRESS, ID_MOUSEBTN, ID_CTLDLG, ID_CAMSTYLE, ID_UPDATE, ID_LANG,
 };
 static HFONT s_font, s_bold;
 static int  s_preparing;
@@ -257,8 +278,7 @@ static void theme_refresh(void) {
 static HWND mk(const char *cls, const char *text, DWORD style, int x, int y, int w, int h, int id) {
     const int push = !strcmp(cls, "BUTTON") && ((style & 0xF) == BS_PUSHBUTTON || (style & 0xF) == BS_DEFPUSHBUTTON);
     if (push) style = (style & ~0xFu) | BS_OWNERDRAW;          /* drawn by theme_draw_button */
-    HWND c = CreateWindowExA(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x + OX), S(y), S(w), S(h), s_win,
-                             (HMENU)(INT_PTR)id, GetModuleHandleA(NULL), NULL);
+    HWND c = ui_create(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x + OX), S(y), S(w), S(h), s_win, id);
     SendMessageA(c, WM_SETFONT, (WPARAM)s_font, TRUE);
     if (!push) SetWindowTheme(c, L"", L"");                    /* classic controls take the theme's colours */
     return c;
@@ -273,10 +293,14 @@ static void group(const char *text, int x, int y, int w, int h) {   /* a panel i
 }
 
 static void iso_show(void) {
-    char t[MAX_PATH + 64];
-    if (!s_iso[0]) snprintf(t, sizeof(t), "No disc image found - choose your copy of the game (.iso).");
-    else snprintf(t, sizeof(t), "%s%s", s_iso, iso_is_game(s_iso) ? "" : "   (not the US release ULUS10567!)");
-    SetDlgItemTextA(s_win, ID_ISO_TEXT, t);
+    char t[MAX_PATH * 3 + 128];
+    if (!s_iso[0]) snprintf(t, sizeof(t), "%s", T("No disc image found - choose your copy of the game (.iso)."));
+    else {
+        const int d = iso_disc(s_iso);
+        if (d < 0) snprintf(t, sizeof(t), T("%s   (not a release the port knows!)"), A8(s_iso));
+        else snprintf(t, sizeof(t), "%s   (%s, %s)", A8(s_iso), k_disc[d].id, T(k_disc[d].name));
+    }
+    ui_set(GetDlgItem(s_win, ID_ISO_TEXT), t);
     EnableWindow(GetDlgItem(s_win, ID_PLAY), s_iso[0] != 0 && !s_preparing);
 }
 
@@ -285,16 +309,16 @@ static void saves_fill(void) {
     SendMessageA(lb, LB_RESETCONTENT, 0, 0);
     s_nsaves = 0;
     WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(MS "/PSP/SAVEDATA/ULUS10567*", &fd);
-    if (h == INVALID_HANDLE_VALUE) { SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)"(no saves yet)"); return; }
+    HANDLE h = FindFirstFileA(MS "/PSP/SAVEDATA/*", &fd);
+    if (h == INVALID_HANDLE_VALUE) { ui_add(lb, LB_ADDSTRING, "(no saves yet)"); return; }
     do {
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || s_nsaves >= 32) continue;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || s_nsaves >= 32 || !is_game_save(fd.cFileName)) continue;
         char sfo[MAX_PATH], title[128] = "", detail[256] = "", line[512];
         snprintf(sfo, sizeof(sfo), MS "/PSP/SAVEDATA/%s/PARAM.SFO", fd.cFileName);
         sfo_str(sfo, "SAVEDATA_TITLE", title, sizeof(title));
         sfo_str(sfo, "SAVEDATA_DETAIL", detail, sizeof(detail));
-        const char *kind = strstr(fd.cFileName, "SYSDATA") ? "system data" :
-                           !strcmp(fd.cFileName, "ULUS10567DATA") ? "install data" : title[0] ? title : "save";
+        const char *kind = strstr(fd.cFileName, "SYSDATA") ? T("system data") :
+                           is_install_data(fd.cFileName) ? T("install data") : title[0] ? title : T("save");   /* the title is UTF-8 */
         /* the newest file inside: the folder's own date changes when anything in it is touched */
         FILETIME newest = fd.ftLastWriteTime;
         {   char pat2[MAX_PATH]; WIN32_FIND_DATAA f2;
@@ -314,23 +338,30 @@ static void saves_fill(void) {
         SYSTEMTIME st; FileTimeToSystemTime(&loc, &st);
         snprintf(line, sizeof(line), "%-18s  %04u-%02u-%02u %02u:%02u   %s %s%s", fd.cFileName + 9,
                  st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, kind, detail[0] ? "- " : "", detail);
-        SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)line);
+        ui_add(lb, LB_ADDSTRING, line);
         snprintf(s_saves[s_nsaves++], 64, "%s", fd.cFileName);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
 
+static char s_patches[256][MAX_PATH];      /* file names in patches/, in the order of the list */
+static int  s_npatches = 0;
+
 static void patches_fill(void) {
+    s_npatches = 0;
     HWND lb = GetDlgItem(s_win, ID_PATCHES);
     SendMessageA(lb, LB_RESETCONTENT, 0, 0);
     WIN32_FIND_DATAA fd;
     HANDLE h = FindFirstFileA("patches/*.txt*", &fd);
-    if (h == INVALID_HANDLE_VALUE) { SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)"(no patches in patches/)"); return; }
+    if (h == INVALID_HANDLE_VALUE) { ui_add(lb, LB_ADDSTRING, "(no patches in patches/)"); return; }
     do {
+        if (s_npatches >= 256) break;
         const char *off = strstr(fd.cFileName, ".txt.off");
-        char line[300];
-        snprintf(line, sizeof(line), "[%s]  %.*s", off ? "off" : "on ", off ? (int)(off - fd.cFileName) : (int)strlen(fd.cFileName) - 4, fd.cFileName);
-        SendMessageA(lb, LB_ADDSTRING, 0, (LPARAM)line);
+        char name[MAX_PATH], line[MAX_PATH * 3 + 16];
+        snprintf(name, sizeof(name), "%.*s", off ? (int)(off - fd.cFileName) : (int)strlen(fd.cFileName) - 4, fd.cFileName);
+        snprintf(line, sizeof(line), "%s  %s", T(off ? "[off]" : "[on ]"), A8(name));
+        snprintf(s_patches[s_npatches++], MAX_PATH, "%s", fd.cFileName);
+        ui_add(lb, LB_ADDSTRING, line);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
 }
@@ -340,7 +371,7 @@ static int checked(int id) { return SendMessageA(GetDlgItem(s_win, id), BM_GETCH
 static void build_ui(void) {
     const int L = 16, W = 760;
     char t[128];
-    snprintf(t, sizeof(t), "The 3rd Birthday  -  PC port v%s", SR_VERSION);
+    snprintf(t, sizeof(t), T("The 3rd Birthday  -  PC port v%s"), SR_VERSION);
     group(NULL, L - 6, 4, W + 12, 64);
     HWND h = mk("STATIC", t, 0, L, 12, 440, 30, 0); SendMessageA(h, WM_SETFONT, (WPARAM)s_bold, TRUE);
     s_status = mk("STATIC", "Checking for updates...", 0, L, 42, 440, 20, 0);
@@ -348,7 +379,10 @@ static void build_ui(void) {
     SendMessageA(pb, PBM_SETRANGE, 0, MAKELPARAM(0, 100));
     SendMessageA(pb, PBM_SETBARCOLOR, 0, RGB(200, 20, 30)); SendMessageA(pb, PBM_SETBKCOLOR, 0, RGB(30, 10, 12));
     ShowWindow(pb, SW_HIDE);
-    mk("BUTTON", "Releases page", BS_PUSHBUTTON, W - 280, 16, 120, 30, ID_RELEASES);
+    mk("BUTTON", "Releases page", BS_PUSHBUTTON, W - 280, 9, 120, 26, ID_RELEASES);
+    HWND lang = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP, W - 280, 39, 120, 120, ID_LANG);
+    ui_add(lang, CB_ADDSTRING, "Auto / 自动"); ui_add(lang, CB_ADDSTRING, "English"); ui_add(lang, CB_ADDSTRING, "简体中文");
+    SendMessageA(lang, CB_SETCURSEL, (WPARAM)lang_get(), 0);
     ShowWindow(mk("BUTTON", "Update now", BS_PUSHBUTTON | WS_TABSTOP, W - 410, 16, 120, 30, ID_UPDATE), SW_HIDE);
     HWND play = mk("BUTTON", "Play", BS_DEFPUSHBUTTON | WS_TABSTOP, W - 150, 10, 150, 48, ID_PLAY);
     SendMessageA(play, WM_SETFONT, (WPARAM)s_bold, TRUE);
@@ -363,7 +397,7 @@ static void build_ui(void) {
     HWND res = mk("COMBOBOX", "", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, L + 150, 158, 200, 200, ID_RES);
     const char *opts[] = { "Auto (match the display)", "1x  (480 x 272, PSP)", "2x  (960 x 544)", "3x  (1440 x 816)",
                            "4x  (1920 x 1088)", "5x  (2400 x 1360)", "6x  (2880 x 1632)" };
-    for (int i = 0; i < 7; i++) SendMessageA(res, CB_ADDSTRING, 0, (LPARAM)opts[i]);
+    for (int i = 0; i < 7; i++) ui_add(res, CB_ADDSTRING, opts[i]);
     SendMessageA(res, CB_SETCURSEL, (WPARAM)cfg_int(G, "render_scale", 0), 0);
     check("60 fps (generated in-between frames)", L + 6, 190, 340, ID_FPS60, cfg_int(G, "frame_interpolation", 1));
     check("Widescreen: fill the window (wider view)", L + 6, 214, 340, ID_WIDE, cfg_int(G, "widescreen", 0));
@@ -445,7 +479,7 @@ static void backup_all(void) {
     int n = 0;
     CreateDirectoryA(MS "/BACKUP", NULL);
     for (int i = 0; i < s_nsaves; i++) {
-        if (!strcmp(s_saves[i], "ULUS10567DATA")) continue;          /* the 200 MB install data */
+        if (is_install_data(s_saves[i])) continue;          /* the 200 MB install data */
         char from[MAX_PATH], root[MAX_PATH], to[MAX_PATH * 2];
         snprintf(from, sizeof(from), MS "/PSP/SAVEDATA/%s", s_saves[i]);
         snprintf(root, sizeof(root), MS "/BACKUP/%s", s_saves[i]);
@@ -453,40 +487,41 @@ static void backup_all(void) {
         snprintf(to, sizeof(to), "%s/%s-manual", root, stamp);
         copy_dir_files(from, to); n++;
     }
-    char msg[160]; snprintf(msg, sizeof(msg), "Backed up %d save folders to memstick\\BACKUP\\<save>\\%s-manual.", n, stamp);
-    MessageBoxA(s_win, msg, "Saves", MB_ICONINFORMATION);
+    char msg[300]; snprintf(msg, sizeof(msg), T("Backed up %d save folders to memstick\\BACKUP\\<save>\\%s-manual."), n, stamp);
+    ui_box(s_win, msg, "Saves", MB_ICONINFORMATION);
 }
 
 static void restore_backup(void) {
     int sel = (int)SendMessageA(GetDlgItem(s_win, ID_SAVES), LB_GETCURSEL, 0, 0);
-    if (sel < 0 || sel >= s_nsaves) { MessageBoxA(s_win, "Select a save in the list first.", "Restore", MB_ICONINFORMATION); return; }
+    if (sel < 0 || sel >= s_nsaves) { ui_box(s_win, "Select a save in the list first.", "Restore", MB_ICONINFORMATION); return; }
     char root[MAX_PATH], full[MAX_PATH];
     snprintf(root, sizeof(root), MS "/BACKUP/%s", s_saves[sel]);
     GetFullPathNameA(root, sizeof(full), full, NULL);
     if (GetFileAttributesA(full) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(s_win, "There are no backups of this save yet.", "Restore", MB_ICONINFORMATION); return;
+        ui_box(s_win, "There are no backups of this save yet.", "Restore", MB_ICONINFORMATION); return;
     }
     /* pick a backup folder: the folder dialog starts in this save's backups */
     char pick[MAX_PATH] = "";
-    BROWSEINFOA bi = {0};
+    BROWSEINFOW bi = {0};
     bi.hwndOwner = s_win;
-    bi.lpszTitle = "Choose the backup (date-time folder) to restore";
+    wchar_t *btitle = ui_w("Choose the backup (date-time folder) to restore"); bi.lpszTitle = btitle;
     bi.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
     LPITEMIDLIST start = NULL;
     { wchar_t w[MAX_PATH]; MultiByteToWideChar(CP_ACP, 0, full, -1, w, MAX_PATH); SHParseDisplayName(w, NULL, &start, 0, NULL); }
     bi.pidlRoot = start;
-    LPITEMIDLIST got = SHBrowseForFolderA(&bi);
+    LPITEMIDLIST got = SHBrowseForFolderW(&bi);
+    free(btitle);
     if (!got) return;
     SHGetPathFromIDListA(got, pick);
     CoTaskMemFree(got);
     if (start) CoTaskMemFree(start);
     char test[MAX_PATH * 2]; snprintf(test, sizeof(test), "%s/PARAM.SFO", pick);
     if (GetFileAttributesA(test) == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(s_win, "That folder is not a save backup (no PARAM.SFO).", "Restore", MB_ICONWARNING); return;
+        ui_box(s_win, "That folder is not a save backup (no PARAM.SFO).", "Restore", MB_ICONWARNING); return;
     }
-    char q[MAX_PATH * 2 + 128];
-    snprintf(q, sizeof(q), "Replace the save %s with the backup\n%s ?\n\nThe current save is backed up first.", s_saves[sel], pick);
-    if (MessageBoxA(s_win, q, "Restore", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+    char q[MAX_PATH * 3 + 512];
+    snprintf(q, sizeof(q), T("Replace the save %s with the backup\n%s ?\n\nThe current save is backed up first."), s_saves[sel], A8(pick));
+    if (ui_box(s_win, q, "Restore", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     char cur[MAX_PATH], safe[MAX_PATH * 2];
     snprintf(cur, sizeof(cur), MS "/PSP/SAVEDATA/%s", s_saves[sel]);
     SYSTEMTIME st; GetLocalTime(&st);
@@ -495,18 +530,24 @@ static void restore_backup(void) {
     copy_dir_files(cur, safe);
     copy_dir_files(pick, cur);
     saves_fill();
-    MessageBoxA(s_win, "Restored.", "Restore", MB_ICONINFORMATION);
+    ui_box(s_win, "Restored.", "Restore", MB_ICONINFORMATION);
 }
 
 /* The game has no DLC: costumes, weapons, DNA boards and cheat codes unlock through the system
  * data (ULUS10567SYSDATA) by clearing the game. unlocks/ULUS10567SYSDATA holds system data with
- * everything unlocked; installing it keeps the game saves (progress) and backs up the old one. */
+ * everything unlocked; installing it keeps the game saves (progress) and backs up the old one.
+ * There is only the US release's: another release's system data has not been made or tried. */
 static void unlock_all(void) {
-    if (GetFileAttributesA("unlocks/ULUS10567SYSDATA/SYSDATA.BIN") == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(s_win, "The unlock data (unlocks\\ULUS10567SYSDATA) is not next to the launcher.", "Unlock all extras", MB_ICONWARNING);
+    if (s_iso[0] && iso_disc(s_iso) > 0) {
+        ui_box(s_win, "The unlock data is for the US release (ULUS10567) only; your disc image is another one.",
+                    "Unlock all extras", MB_ICONINFORMATION);
         return;
     }
-    if (MessageBoxA(s_win, "Unlock every costume, weapon, DNA board and the cheat codes?\n\n"
+    if (GetFileAttributesA("unlocks/ULUS10567SYSDATA/SYSDATA.BIN") == INVALID_FILE_ATTRIBUTES) {
+        ui_box(s_win, "The unlock data (unlocks\\ULUS10567SYSDATA) is not next to the launcher.", "Unlock all extras", MB_ICONWARNING);
+        return;
+    }
+    if (ui_box(s_win, "Unlock every costume, weapon, DNA board and the cheat codes?\n\n"
                     "This replaces the system data (your settings in the game's Config go back to\n"
                     "defaults). Your game saves and progress are kept, and the current system data\n"
                     "is backed up first.", "Unlock all extras", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
@@ -520,18 +561,17 @@ static void unlock_all(void) {
     CreateDirectoryA(MS "/PSP", NULL); CreateDirectoryA(MS "/PSP/SAVEDATA", NULL);
     copy_dir_files("unlocks/ULUS10567SYSDATA", MS "/PSP/SAVEDATA/ULUS10567SYSDATA");
     saves_fill();
-    MessageBoxA(s_win, "Done. Start the game and load your save: the briefing menu announces the unlocks.", "Unlock all extras", MB_ICONINFORMATION);
+    ui_box(s_win, "Done. Start the game and load your save: the briefing menu announces the unlocks.", "Unlock all extras", MB_ICONINFORMATION);
 }
 
 static void patch_toggle(void) {
     int sel = (int)SendMessageA(GetDlgItem(s_win, ID_PATCHES), LB_GETCURSEL, 0, 0);
-    if (sel < 0) return;
-    char line[300]; SendMessageA(GetDlgItem(s_win, ID_PATCHES), LB_GETTEXT, (WPARAM)sel, (LPARAM)line);
-    if (line[0] != '[') return;
-    const int on = !strncmp(line, "[on ]", 5);
-    char from[MAX_PATH], to[MAX_PATH];
-    snprintf(from, sizeof(from), "patches/%s.txt%s", line + 7, on ? "" : ".off");
-    snprintf(to, sizeof(to), "patches/%s.txt%s", line + 7, on ? ".off" : "");
+    if (sel < 0 || sel >= s_npatches) return;
+    const char *off = strstr(s_patches[sel], ".txt.off");
+    char from[MAX_PATH + 16], to[MAX_PATH + 16];
+    snprintf(from, sizeof(from), "patches/%s", s_patches[sel]);
+    if (off) snprintf(to, sizeof(to), "patches/%.*s.txt", (int)(off - s_patches[sel]), s_patches[sel]);
+    else snprintf(to, sizeof(to), "patches/%s.off", s_patches[sel]);
     MoveFileA(from, to);
     patches_fill();
 }
@@ -540,7 +580,7 @@ static void patch_toggle(void) {
 
 static char s_prep_text[160], s_prep_err[2048];
 
-/* game.dll present and built by this kit? */
+/* game.dll present, built by this kit and from the chosen release? */
 static int game_ready(void) {
     if (GetFileAttributesA("game.dll") == INVALID_FILE_ATTRIBUTES) return 0;
     char kit[64] = "", built[64] = "";
@@ -549,11 +589,22 @@ static int game_ready(void) {
     if (fgets(kit, sizeof(kit), f)) kit[strcspn(kit, "\r\n")] = 0;
     fclose(f);
     if (!cfg_read("game_build.txt", "kit", built, sizeof(built))) return 0;
-    return !strcmp(kit, built);
+    if (strcmp(kit, built)) return 0;
+    const int d = s_iso[0] ? iso_disc(s_iso) : -1;
+    if (!cfg_read("game_build.txt", "game", built, sizeof(built))) snprintf(built, sizeof(built), "%s", k_disc[0].id);
+    return d < 0 || !strcmp(k_disc[d].id, built);
+}
+
+/* prepare.py's step in the launcher's language */
+static const char *prep_step(const char *t) {
+    static char b[200]; int a, n;
+    if (sscanf(t, "Compiling the game (%d/%d)", &a, &n) == 2) { snprintf(b, sizeof(b), T("Compiling the game (%d/%d)"), a, n); return b; }
+    snprintf(b, sizeof(b), "%s", T(A8(t)));
+    return b;
 }
 
 static void play_button_text(void) {
-    SetDlgItemTextA(s_win, ID_PLAY, s_preparing ? "Preparing..." : game_ready() ? "Play" : "Prepare game");
+    ui_set(GetDlgItem(s_win, ID_PLAY), s_preparing ? "Preparing..." : game_ready() ? "Play" : "Prepare game");
 }
 
 static DWORD WINAPI prepare_thread(void *arg) {
@@ -575,7 +626,7 @@ static DWORD WINAPI prepare_thread(void *arg) {
     SetEnvironmentVariableA("PYTHONIOENCODING", ":replace"); SetEnvironmentVariableA("PYTHONUTF8", NULL);
     BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, &pi);
     CloseHandle(wr);
-    if (!ok) { CloseHandle(rd); snprintf(s_prep_err, sizeof(s_prep_err), "Could not start the kit (kit\\python\\python.exe).");
+    if (!ok) { CloseHandle(rd); snprintf(s_prep_err, sizeof(s_prep_err), "%s", "Could not start the kit (kit\\python\\python.exe).");
                PostMessageA(s_win, WM_APP_PREP, (WPARAM)-1, 0); return 0; }
     char buf[4096], line[512]; int ln = 0; DWORD n;
     s_prep_err[0] = 0;
@@ -608,10 +659,10 @@ static DWORD WINAPI prepare_thread(void *arg) {
 static void prepare(void) {
     if (s_preparing || !s_iso[0]) return;
     if (GetFileAttributesA("kit/tools/prepare.py") == INVALID_FILE_ATTRIBUTES) {
-        MessageBoxA(s_win, "The kit folder is missing next to the launcher.", "Prepare game", MB_ICONERROR); return;
+        ui_box(s_win, "The kit folder is missing next to the launcher.", "Prepare game", MB_ICONERROR); return;
     }
     if (!getenv("SR_PREP_AUTO") &&             /* tests: start without asking, no message at the end */
-        MessageBoxA(s_win, "The game is built once from your disc image, on this PC (about 3-10 minutes,\n"
+        ui_box(s_win, "The game is built once from your disc image, on this PC (about 3-10 minutes,\n"
                     "depending on the processor). Nothing is downloaded.\n\nStart now?", "Prepare game",
                     MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     s_preparing = 1;
@@ -629,15 +680,33 @@ static void play(void) {
     if (!s_iso[0]) return;
     cfg_write("launch.cfg", "iso", s_iso, 0);          /* the game opens exactly this disc image */
     STARTUPINFOA si = { sizeof(si) }; PROCESS_INFORMATION pi;
-    char cmd[MAX_PATH] = GAME_EXE;
-    if (CreateProcessA(GAME_EXE, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+    const char *exe = GAME_EXE;                        /* scripts/build.sh names it after the release it built */
+    for (int d = 0; d < NDISC && GetFileAttributesA(exe) == INVALID_FILE_ATTRIBUTES; d++) {
+        static char other[32]; snprintf(other, sizeof(other), "%s.exe", k_disc[d].id); exe = other;
+    }
+    char cmd[MAX_PATH]; snprintf(cmd, sizeof(cmd), "%s", exe);
+    if (CreateProcessA(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
         CloseHandle(pi.hThread); CloseHandle(pi.hProcess);
         PostQuitMessage(0);
-    } else MessageBoxA(s_win, "Could not start " GAME_EXE " (is it next to the launcher?).", "Play", MB_ICONERROR);
+    } else ui_box(s_win, "Could not start " GAME_EXE " (is it next to the launcher?).", "Play", MB_ICONERROR);
 }
 
 #include "controls_dlg.h"
 #include "updater.h"
+
+/* what the update check said (a WM_APP_UPDATE wparam), to say it again in another language */
+#define UPD_NOT_SEEN 99
+#define WM_APP_LANG (WM_APP + 4)
+static int s_upd_seen = UPD_NOT_SEEN, s_upd_check;
+
+static void status_start(void) {             /* the status line before the update check answers */
+    if (s_updated_from[0]) {
+        char t[300];
+        snprintf(t, sizeof(t), T(game_ready() ? "Updated from v%s to v%s." : "Updated from v%s to v%s. Press Prepare game once."), s_updated_from, SR_VERSION);
+        ui_set(s_status, t);
+    }
+    if (!s_upd_check) ui_set(s_status, "Update check is off.");
+}
 
 static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
     switch (m) {
@@ -647,17 +716,25 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case ID_UPDATE: update_start(1); return 0;
         case ID_ISO_BROWSE: {
             char file[MAX_PATH] = "";
-            OPENFILENAMEA of = { sizeof(of) };
-            of.hwndOwner = w; of.lpstrFilter = "PSP disc image (*.iso)\0*.iso\0All files\0*.*\0";
-            of.lpstrFile = file; of.nMaxFile = sizeof(file); of.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
-            of.lpstrTitle = "Your disc image of The 3rd Birthday (USA)";
-            if (GetOpenFileNameA(&of)) {
-                if (!iso_is_game(file) && MessageBoxA(w, "This does not look like The 3rd Birthday (USA, ULUS10567).\n"
-                                                       "Use it anyway?", "Disc image", MB_YESNO | MB_ICONWARNING) != IDYES)
+            wchar_t wfile[MAX_PATH] = L"", filter[200] = {0};
+            wchar_t *title = ui_w("Your disc image of The 3rd Birthday"), *f1 = ui_w("PSP disc image (*.iso)"), *f2 = ui_w("All files");
+            {   int p = 0;                           /* "name\0pattern\0name\0pattern\0\0" */
+                const wchar_t *part[4] = { f1, L"*.iso", f2, L"*.*" };
+                for (int i = 0; i < 4; i++) { wcscpy(filter + p, part[i]); p += (int)wcslen(part[i]) + 1; }
+            }
+            OPENFILENAMEW of = { sizeof(of) };
+            of.hwndOwner = w; of.lpstrFilter = filter;
+            of.lpstrFile = wfile; of.nMaxFile = MAX_PATH; of.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+            of.lpstrTitle = title;
+            const BOOL picked = GetOpenFileNameW(&of);
+            free(title); free(f1); free(f2);
+            if (picked && WideCharToMultiByte(CP_ACP, 0, wfile, -1, file, sizeof(file), NULL, NULL)) {
+                if (iso_disc(file) < 0 && ui_box(w, "This does not look like The 3rd Birthday, " DISCS_TEXT ".\nUse it anyway?", "Disc image", MB_YESNO | MB_ICONWARNING) != IDYES)
                     return 0;
                 snprintf(s_iso, sizeof(s_iso), "%s", file);
                 cfg_write("launch.cfg", "iso", file, 0);
                 iso_show();
+                play_button_text();                   /* another release has to be prepared first */
                 theme_refresh();
             }
             return 0;
@@ -670,14 +747,20 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         case ID_PATCH_TOGGLE: patch_toggle(); return 0;
         case ID_UNLOCK: unlock_all(); return 0;
         case ID_CTLDLG: save_settings(); controls_dialog(); return 0;
+        case ID_LANG:
+            if (HIWORD(wp) == CBN_SELCHANGE) {
+                if (s_preparing || s_updating) SendMessageA((HWND)lp, CB_SETCURSEL, (WPARAM)lang_get(), 0);   /* not now */
+                else PostMessageA(w, WM_APP_LANG, (WPARAM)SendMessageA((HWND)lp, CB_GETCURSEL, 0, 0), 0);
+            }
+            return 0;
         }
         break;
     case WM_APP_PREP: {
         const int pct = (int)wp;
         if (pct >= 0 && pct <= 100) {
             SendMessageA(GetDlgItem(w, ID_PROGRESS), PBM_SETPOS, (WPARAM)pct, 0);
-            char t[200]; snprintf(t, sizeof(t), "Preparing the game: %s", s_prep_text);
-            SetWindowTextA(s_status, t);
+            char t[300]; snprintf(t, sizeof(t), T("Preparing the game: %s"), prep_step(s_prep_text));
+            ui_set(s_status, t);
             return 0;
         }
         s_preparing = 0;
@@ -686,36 +769,52 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         iso_show();
         play_button_text();
         if (pct == 101) {
-            SetWindowTextA(s_status, "The game is ready. Press Play.");
+            ui_set(s_status, "The game is ready. Press Play.");
         } else {
-            SetWindowTextA(s_status, "Preparing the game failed - see the message.");
-            char m[2300]; snprintf(m, sizeof(m), "Preparing the game failed.\n\n%s", s_prep_err[0] ? s_prep_err : "(no details)");
-            if (getenv("SR_PREP_AUTO")) SetWindowTextA(s_status, m);
-            else MessageBoxA(w, m, "Prepare game", MB_ICONERROR);
+            ui_set(s_status, "Preparing the game failed - see the message.");
+            char m[4600]; snprintf(m, sizeof(m), T("Preparing the game failed.\n\n%s"), T(s_prep_err[0] ? A8(s_prep_err) : "(no details)"));
+            if (getenv("SR_PREP_AUTO")) ui_set(s_status, m);
+            else ui_box(w, m, "Prepare game", MB_ICONERROR);
         }
         return 0;
     }
     case WM_APP_UPDATE:
+        s_upd_seen = (int)wp;
         if (s_preparing) return 0;
         if ((int)wp == 1 && s_dl_url[0]) {          /* the button next to the status, which gets narrower */
-            char t[128]; snprintf(t, sizeof(t), "Update available: %s  (you have v%s)", s_latest, SR_VERSION);
-            SetWindowTextA(s_status, t);
+            char t[300]; snprintf(t, sizeof(t), T("Update available: %s  (you have v%s)"), s_latest, SR_VERSION);
+            ui_set(s_status, t);
             SetWindowPos(s_status, NULL, 0, 0, S(320), S(20), SWP_NOMOVE | SWP_NOZORDER);
             ShowWindow(GetDlgItem(w, ID_UPDATE), SW_SHOW);
             theme_refresh();
             if (getenv("SR_UPDATE_AUTO")) update_start(0);
         } else if ((int)wp == 1) {
-            char t[128]; snprintf(t, sizeof(t), "Update available: %s  (you have v%s) - see the Releases page", s_latest, SR_VERSION);
-            SetWindowTextA(s_status, t);
+            char t[300]; snprintf(t, sizeof(t), T("Update available: %s  (you have v%s) - see the Releases page"), s_latest, SR_VERSION);
+            ui_set(s_status, t);
         } else if (!s_updated_from[0] || (int)wp != -1)
-            SetWindowTextA(s_status, (int)wp == -1 ? "You have the latest version." : "Could not check for updates (offline?).");
+            ui_set(s_status, (int)wp == -1 ? "You have the latest version." : "Could not check for updates (offline?).");
         return 0;
+    case WM_APP_LANG: {                      /* another language: build the window again */
+        static const char *const id[3] = { "auto", "en", "zh" };
+        if (wp > 2 || s_preparing || s_updating) return 0;
+        cfg_write(LANG_CFG, "language", id[wp], 0);
+        lang_load();
+        save_settings();
+        for (HWND c; (c = GetWindow(w, GW_CHILD)) != NULL; ) DestroyWindow(c);
+        s_npanels = 0;
+        ui_set(w, "The 3rd Birthday - Launcher");
+        build_ui();
+        status_start();
+        if (s_upd_seen != UPD_NOT_SEEN) SendMessageA(w, WM_APP_UPDATE, (WPARAM)s_upd_seen, 0);
+        SetFocus(GetDlgItem(w, ID_LANG));
+        return 0;
+    }
     case WM_APP_UPD:
         update_progress((int)wp);
         return 0;
     case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: {
         HDC dc = (HDC)wp; HWND c = (HWND)lp;
-        if (GetDlgCtrlID(c) == ID_MOUSESENS || GetDlgCtrlID(c) == ID_RES) {   /* read-only edit / combo look */
+        if (GetDlgCtrlID(c) == ID_MOUSESENS || GetDlgCtrlID(c) == ID_RES || GetDlgCtrlID(c) == ID_LANG) {   /* read-only edit / combo look */
             SetTextColor(dc, TH_TEXT); SetBkColor(dc, TH_FIELD); return (LRESULT)s_fieldbrush;
         }
         SetBkMode(dc, TRANSPARENT);
@@ -743,17 +842,17 @@ static LRESULT CALLBACK wndproc(HWND w, UINT m, WPARAM wp, LPARAM lp) {
         break;
     }
     case WM_CLOSE:
-        if (s_updating == 2) { MessageBoxA(w, "The update is being installed, it takes a few seconds.", "Update", MB_ICONINFORMATION); return 0; }
+        if (s_updating == 2) { ui_box(w, "The update is being installed, it takes a few seconds.", "Update", MB_ICONINFORMATION); return 0; }
         if (s_updating == 1) {
-            if (MessageBoxA(w, "The update is still downloading. Stop it and close?", "Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
+            if (ui_box(w, "The update is still downloading. Stop it and close?", "Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
             InterlockedExchange(&s_upd_cancel, 1);
         }
-        if (s_preparing && MessageBoxA(w, "The game is still being prepared. Stop and close?", "The 3rd Birthday",
+        if (s_preparing && ui_box(w, "The game is still being prepared. Stop and close?", "The 3rd Birthday",
                                        MB_YESNO | MB_ICONQUESTION) != IDYES) return 0;
         save_settings(); DestroyWindow(w); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
-    return DefWindowProcA(w, m, wp, lp);
+    return DefWindowProcW(w, m, wp, lp);
 }
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
@@ -761,6 +860,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     char exe[MAX_PATH]; GetModuleFileNameA(NULL, exe, sizeof(exe));
     char *sl = strrchr(exe, '\\'); if (sl) *sl = 0;
     SetCurrentDirectoryA(exe);                 /* settings, saves and mods live next to the game */
+    lang_load();
     update_after_start(cmdline);               /* an update just made: clean up after it */
     CoInitialize(NULL);
     { INITCOMMONCONTROLSEX ic = { sizeof(ic), ICC_PROGRESS_CLASS }; InitCommonControlsEx(&ic); }
@@ -769,28 +869,24 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmdline, int show) {
     s_font = CreateFontIndirectA(&ncm.lfMessageFont);
     ncm.lfMessageFont.lfWeight = FW_BOLD; ncm.lfMessageFont.lfHeight = ncm.lfMessageFont.lfHeight * 5 / 4;
     s_bold = CreateFontIndirectA(&ncm.lfMessageFont);
-    WNDCLASSA wc = {0};
-    wc.lpfnWndProc = wndproc; wc.hInstance = inst; wc.lpszClassName = "ThirdBirthdayLauncher";
+    WNDCLASSW wc = {0};
+    wc.lpfnWndProc = wndproc; wc.hInstance = inst; wc.lpszClassName = L"ThirdBirthdayLauncher";
     wc.hCursor = LoadCursor(NULL, IDC_ARROW); wc.hbrBackground = GetSysColorBrush(COLOR_BTNFACE);
     wc.hIcon = LoadIconA(inst, MAKEINTRESOURCEA(1));
-    RegisterClassA(&wc);
+    RegisterClassW(&wc);
     { HDC dc = GetDC(NULL); s_dpi = GetDeviceCaps(dc, LOGPIXELSX) / 96.0f; ReleaseDC(NULL, dc); }
     if (s_dpi < 1.0f) s_dpi = 1.0f;
     RECT r = { 0, 0, S(WIN_W), S(WIN_H) };
     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-    s_win = CreateWindowA("ThirdBirthdayLauncher", "The 3rd Birthday - Launcher", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-                          CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, NULL, inst, NULL);
+    s_win = ui_create(0, "ThirdBirthdayLauncher", "The 3rd Birthday - Launcher", WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                      CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, 0);
     iso_find();
     build_ui();
-    if (s_updated_from[0]) {
-        char t[160];
-        snprintf(t, sizeof(t), game_ready() ? "Updated from v%s to v%s." : "Updated from v%s to v%s. Press Prepare game once.", s_updated_from, SR_VERSION);
-        SetWindowTextA(s_status, t);
-    }
+    s_upd_check = cfg_int("graphics.cfg", "update_check", 1);
+    status_start();
     if (getenv("SR_OFFSCREEN")) SetWindowPos(s_win, NULL, -4000, 200, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
     ShowWindow(s_win, getenv("SR_OFFSCREEN") ? SW_SHOWNOACTIVATE : show);
-    if (cfg_int("graphics.cfg", "update_check", 1)) { HANDLE t = CreateThread(NULL, 0, update_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
-    else SetWindowTextA(s_status, "Update check is off.");
+    if (s_upd_check) { HANDLE t = CreateThread(NULL, 0, update_thread, NULL, 0, NULL); if (t) CloseHandle(t); }
     MSG msg;
     while (GetMessageA(&msg, NULL, 0, 0) > 0) {
         if (cd_capture_msg(&msg)) continue;                    /* Change buttons: waiting for a key */

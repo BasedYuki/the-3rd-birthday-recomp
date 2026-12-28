@@ -246,23 +246,22 @@ static void theme_compose(int cw, int ch, const char *iso, const Panel *panels, 
         HFONT f = CreateFontA(-(int)(30 * s), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, "Courier New");
         HGDIOBJ of = SelectObject(dc, f);
         static const char *part[] = { "[The ", "3", "rd Birthday]" };
-        SIZE sz; int tw = 0;
-        for (int i = 0; i < 3; i++) { GetTextExtentPoint32A(dc, part[i], (int)strlen(part[i]), &sz); tw += sz.cx; }
+        int tw = 0;
+        for (int i = 0; i < 3; i++) tw += ui_text_width(dc, part[i]);
         int x = (ox - tw) / 2; const int y = ch - (int)(96 * s);
         for (int i = 0; i < 3; i++) {
             SetTextColor(dc, RGB(10, 0, 2));                                   /* dark outline */
-            for (int o = 0; o < 9; o++) if (o != 4) TextOutA(dc, x + (o % 3 - 1) * 2, y + (o / 3 - 1) * 2, part[i], (int)strlen(part[i]));
+            for (int o = 0; o < 9; o++) if (o != 4) ui_text(dc, x + (o % 3 - 1) * 2, y + (o / 3 - 1) * 2, part[i]);
             SetTextColor(dc, i == 1 ? RGB(255, 40, 50) : RGB(245, 240, 240));
-            TextOutA(dc, x, y, part[i], (int)strlen(part[i]));
-            GetTextExtentPoint32A(dc, part[i], (int)strlen(part[i]), &sz); x += sz.cx;
+            ui_text(dc, x, y, part[i]);
+            x += ui_text_width(dc, part[i]);
         }
         SelectObject(dc, of); DeleteObject(f);
-        f = CreateFontA(-(int)(11 * s), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+        f = CreateFontA(-(int)(11 * s), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, UI_FACE);
         of = SelectObject(dc, f);
-        static const char credit[] = "Art from your disc  \xB7  \xA9 2010, 2011 SQUARE ENIX  \xB7  Character design: Tetsuya Nomura";
-        GetTextExtentPoint32A(dc, credit, (int)strlen(credit), &sz);
+        static const char credit[] = "Art from your disc  \xC2\xB7  \xC2\xA9 2010, 2011 SQUARE ENIX  \xC2\xB7  Character design: Tetsuya Nomura";
         SetTextColor(dc, RGB(150, 120, 120));
-        TextOutA(dc, (ox - sz.cx) / 2, ch - (int)(26 * s), credit, (int)strlen(credit));
+        ui_text(dc, (ox - ui_text_width(dc, credit)) / 2, ch - (int)(26 * s), credit);
         SelectObject(dc, of); DeleteObject(f);
     }
     /* panels */
@@ -273,10 +272,10 @@ static void theme_compose(int cw, int ch, const char *iso, const Panel *panels, 
         fill_rect(x, y, x + w, y + (int)(2 * s), 170, 16, 24, 230);          /* red top edge */
         fill_rect(x, y + h - 1, x + w, y + h, 90, 10, 14, 180);
         if (pn->title) {
-            HFONT f = CreateFontA(-(int)(15 * s), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, "Segoe UI");
+            HFONT f = CreateFontA(-(int)(15 * s), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, UI_FACE);
             HGDIOBJ of = SelectObject(dc, f);
             SetBkMode(dc, TRANSPARENT); SetTextColor(dc, TH_TITLE);
-            TextOutA(dc, x + (int)(10 * s), y + (int)(5 * s), pn->title, (int)strlen(pn->title));
+            ui_text(dc, x + (int)(10 * s), y + (int)(5 * s), pn->title);
             SelectObject(dc, of); DeleteObject(f);
         }
     }
@@ -307,11 +306,11 @@ static void theme_draw_button(const DRAWITEMSTRUCT *d, HFONT font, int big) {
     FillRect(d->hDC, &r, fill); DeleteObject(fill);
     HBRUSH edge = CreateSolidBrush(dis ? RGB(70, 50, 52) : hot || big ? RGB(220, 40, 50) : RGB(140, 24, 32));
     FrameRect(d->hDC, &r, edge); DeleteObject(edge);
-    char t[128]; GetWindowTextA(d->hwndItem, t, sizeof(t));
+    wchar_t t[128]; GetWindowTextW(d->hwndItem, t, 128);
     SetBkMode(d->hDC, TRANSPARENT);
     SetTextColor(d->hDC, dis ? RGB(130, 110, 110) : RGB(245, 235, 235));
     HGDIOBJ of = SelectObject(d->hDC, font);
     if (down) OffsetRect(&r, 1, 1);
-    DrawTextA(d->hDC, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    DrawTextW(d->hDC, t, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
     SelectObject(d->hDC, of);
 }

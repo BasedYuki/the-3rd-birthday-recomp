@@ -21,6 +21,7 @@
 #include <vulkan/vulkan.h>
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>                        /* GDI text for the toast */
+#include "../lang.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -518,9 +519,10 @@ static int label_render(Label *L, int px, int accent) {
     }
     HDC dc = CreateCompatibleDC(NULL);
     HFONT font = CreateFontA(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, SR_UI_FACE);
     HGDIOBJ oldf = SelectObject(dc, font);
-    SIZE ts; GetTextExtentPoint32A(dc, L->msg, (int)strlen(L->msg), &ts);
+    wchar_t text[256]; const int len = sr_tr_w(L->msg, 0, text, 256);
+    SIZE ts; GetTextExtentPoint32W(dc, text, len, &ts);
     int pad = px * 2 / 3, bar = accent ? (px / 5 > 2 ? px / 5 : 2) : 0;
     int w = ts.cx + pad * 2 + bar, h = ts.cy + pad;
     if (w > TOAST_MAX_W) w = TOAST_MAX_W;
@@ -539,7 +541,7 @@ static int label_render(Label *L, int px, int accent) {
         for (int y = 0; y < h; y++) for (int x = 0; x < bar; x++) p[y * w + x] = 0x00E08A2Eu;  /* orange edge */
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, RGB(240, 240, 240));
-        TextOutA(dc, bar + pad, pad / 2, L->msg, (int)strlen(L->msg));
+        TextOutW(dc, bar + pad, pad / 2, text, len);
         GdiFlush();
         uint32_t *dst = (uint32_t *)L->map;
         for (int i = 0; i < w * h; i++) dst[i] = p[i] | 0xFF000000u;   /* BGRA, opaque */
@@ -612,7 +614,7 @@ static void toast_record(VkImage dst) {
 #define MENU_MAX_H 1400
 static char     s_menu_lines[MENU_MAX_LINES][96];
 static int      s_menu_n = 0, s_menu_sel = 0, s_menu_dirty = 1;
-static int      s_menu_w = 0, s_menu_h = 0, s_menu_px = 0;
+static int      s_menu_w = 0, s_menu_h = 0, s_menu_px = 0, s_menu_zh = 0;
 static VkBuffer s_menu_buf; static VkDeviceMemory s_menu_mem; static void *s_menu_map;
 
 int sdl3vk_menu_events(void) { int e = s_menu_ev; s_menu_ev = 0; return e; }
@@ -629,7 +631,8 @@ void sdl3vk_menu_show(const char *const *lines, int n, int sel) {
 }
 
 static int menu_render(int px) {
-    if (!s_menu_dirty && s_menu_px == px && s_menu_w) return 1;
+    const int zh = sr_lang_zh();
+    if (!s_menu_dirty && s_menu_px == px && s_menu_w && s_menu_zh == zh) return 1;
     if (!s_menu_buf) {
         VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
         bci.size = (VkDeviceSize)MENU_MAX_W * MENU_MAX_H * 4;
@@ -646,17 +649,19 @@ static int menu_render(int px) {
     }
     HDC dc = CreateCompatibleDC(NULL);
     HFONT font = CreateFontA(-px, 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, SR_UI_FACE);
     HFONT bold = CreateFontA(-px * 6 / 5, 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, "Segoe UI");
+                             CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, SR_UI_FACE);
     HGDIOBJ oldf = SelectObject(dc, font);
     const int pad = px, line_h = px * 8 / 5, bar = px / 4 > 3 ? px / 4 : 3;
+    static wchar_t text[MENU_MAX_LINES][256]; int len[MENU_MAX_LINES];   /* the lines in the player's language */
     int w = 0;
     for (int i = 0; i < s_menu_n; i++) {
         SIZE ts;
+        len[i] = sr_tr_w(s_menu_lines[i], i == 0, text[i], 256);
         SelectObject(dc, i == 0 ? bold : font);
         const int tabs[3] = { px * 11, px * 18, px * 25 };   /* tab columns (Controls page) */
-        const DWORD ext = GetTabbedTextExtentA(dc, s_menu_lines[i], (int)strlen(s_menu_lines[i]), 3, tabs);
+        const DWORD ext = GetTabbedTextExtentW(dc, text[i], len[i], 3, tabs);
         ts.cx = LOWORD(ext);
         if (ts.cx > w) w = ts.cx;
     }
@@ -685,7 +690,7 @@ static int menu_render(int px) {
             SelectObject(dc, i == 0 ? bold : font);
             SetTextColor(dc, i == 0 ? RGB(240, 150, 60) : i == s_menu_sel ? RGB(255, 255, 255) : RGB(190, 190, 190));
             const int tabs[3] = { px * 11, px * 18, px * 25 };
-            TabbedTextOutA(dc, bar + pad, y, s_menu_lines[i], (int)strlen(s_menu_lines[i]), 3, tabs, bar + pad);
+            TabbedTextOutW(dc, bar + pad, y, text[i], len[i], 3, tabs, bar + pad);
         }
         GdiFlush();
         uint32_t *dst = (uint32_t *)s_menu_map;
@@ -697,7 +702,7 @@ static int menu_render(int px) {
     DeleteObject(font); DeleteObject(bold);
     DeleteDC(dc);
     if (!ok) return 0;
-    s_menu_w = w; s_menu_h = h; s_menu_px = px; s_menu_dirty = 0;
+    s_menu_w = w; s_menu_h = h; s_menu_px = px; s_menu_zh = zh; s_menu_dirty = 0;
     return 1;
 }
 

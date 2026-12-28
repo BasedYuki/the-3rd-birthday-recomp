@@ -23,7 +23,7 @@ static int s_updating;                 /* 1 downloading / unpacking, 2 installin
 static volatile LONG s_upd_cancel;
 static char s_restart[MAX_PATH];       /* the launcher to start when done */
 
-static void upd_fail(const char *fmt, const char *a) { snprintf(s_upd_err, sizeof(s_upd_err), fmt, a ? a : ""); }
+static void upd_fail(const char *fmt, const char *a) { snprintf(s_upd_err, sizeof(s_upd_err), T(fmt), a ? T(A8(a)) : ""); }
 
 /* GET url (http or https); returns the open request after a 200, else NULL */
 static HINTERNET http_get(HINTERNET ses, const char *url, HINTERNET *con, const wchar_t *accept) {
@@ -280,11 +280,11 @@ static DWORD WINAPI upd_thread(void *arg) {
 static void update_start(int ask) {
     if (s_updating || s_preparing || !s_dl_url[0]) return;
     if (ask) {
-        char q[400];
-        snprintf(q, sizeof(q), "Download %s (%.0f MB) from GitHub and install it in this folder?\n\n"
+        char q[800];
+        snprintf(q, sizeof(q), T("Download %s (%.0f MB) from GitHub and install it in this folder?\n\n"
                  "Your saves, settings, texture packs and patches stay as they are.\n"
-                 "The launcher restarts when it is done.", s_latest, (double)s_dl_size / (1024.0 * 1024.0));
-        if (MessageBoxA(s_win, q, "Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
+                 "The launcher restarts when it is done."), s_latest, (double)s_dl_size / (1024.0 * 1024.0));
+        if (ui_box(s_win, q, "Update", MB_YESNO | MB_ICONQUESTION) != IDYES) return;
     }
     save_settings();
     s_updating = 1; s_upd_cancel = 0;
@@ -293,7 +293,7 @@ static void update_start(int ask) {
     EnableWindow(GetDlgItem(s_win, ID_ISO_BROWSE), FALSE);
     SendMessageA(GetDlgItem(s_win, ID_PROGRESS), PBM_SETPOS, 0, 0);
     ShowWindow(GetDlgItem(s_win, ID_PROGRESS), SW_SHOW);
-    SetWindowTextA(s_status, "Downloading the update...");
+    ui_set(s_status, "Downloading the update...");
     HANDLE t = CreateThread(NULL, 0, upd_thread, NULL, 0, NULL);
     if (t) CloseHandle(t);
     else { s_updating = 0; upd_fail("Could not start the download%s.", ""); PostMessageA(s_win, WM_APP_UPD, (WPARAM)-1, 0); }
@@ -304,10 +304,10 @@ static void update_progress(int v) {
     char t[160];
     if (v >= 0 && v <= 100) {
         SendMessageA(GetDlgItem(s_win, ID_PROGRESS), PBM_SETPOS, (WPARAM)v, 0);
-        snprintf(t, sizeof(t), "Downloading %s: %d%%", s_latest, v); SetWindowTextA(s_status, t); return;
+        snprintf(t, sizeof(t), T("Downloading %s: %d%%"), s_latest, v); ui_set(s_status, t); return;
     }
-    if (v == 200) { SetWindowTextA(s_status, "Unpacking the update..."); return; }
-    if (v == 201) { SetWindowTextA(s_status, "Installing the update..."); return; }
+    if (v == 200) { ui_set(s_status, "Unpacking the update..."); return; }
+    if (v == 201) { ui_set(s_status, "Installing the update..."); return; }
     if (v == 300) {   /* start the new launcher; it cleans up */
         rm_tree(UPD_DIR);
         STARTUPINFOA si = { sizeof(si) }; PROCESS_INFORMATION pi;
@@ -319,7 +319,7 @@ static void update_progress(int v) {
             return;
         }
         s_updating = 0;
-        MessageBoxA(s_win, "The update is installed. Start the launcher again.", "Update", MB_ICONINFORMATION);
+        ui_box(s_win, "The update is installed. Start the launcher again.", "Update", MB_ICONINFORMATION);
         DestroyWindow(s_win);
         return;
     }
@@ -332,12 +332,12 @@ static void update_progress(int v) {
     rm_tree(UPD_DIR);
     if (s_upd_cancel) return;
     if (getenv("SR_UPDATE_AUTO")) {                 /* tests: no dialog, the reason in the status line */
-        char t[700]; snprintf(t, sizeof(t), "The update failed: %s", s_upd_err[0] ? s_upd_err : "(no details)");
-        SetWindowTextA(s_status, t); return;
+        char t[700]; snprintf(t, sizeof(t), T("The update failed: %s"), s_upd_err[0] ? s_upd_err : T("(no details)"));
+        ui_set(s_status, t); return;
     }
-    SetWindowTextA(s_status, "The update failed - see the message.");
-    char m[800]; snprintf(m, sizeof(m), "The update didn't finish.\n\n%s", s_upd_err[0] ? s_upd_err : "(no details)");
-    MessageBoxA(s_win, m, "Update", MB_ICONERROR);
+    ui_set(s_status, "The update failed - see the message.");
+    char m[800]; snprintf(m, sizeof(m), T("The update didn't finish.\n\n%s"), s_upd_err[0] ? s_upd_err : T("(no details)"));
+    ui_box(s_win, m, "Update", MB_ICONERROR);
 }
 
 /* at start: the old launcher and the download folder from an update just made */
