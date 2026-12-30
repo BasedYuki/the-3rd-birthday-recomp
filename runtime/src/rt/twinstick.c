@@ -418,6 +418,91 @@ static void lock_search(int on) {
     if (on ? v == 1e-6f : fabsf(v - LOCK_ELEV) < 1e-4f) wrf(LOCK_ELEV_ADDR, on ? LOCK_ELEV : 1e-6f);
 }
 
+/* Which enemy L locks on to. The game gives points for being near its camera and for being close to
+ * where that looks, and takes the best one, also behind the camera. On the PSP the camera sits behind
+ * Aya; with one the player turned, a monster at its back often beat the one on screen, and the view
+ * swung round to it, up to 160 degrees (#31). With a turned camera, when the game's choice is off the
+ * screen, the best one on screen is taken, or else the best one just off it. It goes in the field where
+ * the game looks for a prescribed target first (0x0898C2CC, -1 = none), from the press until it has
+ * locked on. Nothing near the view: the game's choice stays. SR_LOCKVIEW=0: always. */
+#define TARGETS_PTR   0x08C3C64Cu   /* the enemies: a std::map (id -> position, flags) at +0xF8 */
+#define TARGET_FORCED (0x340u + 0x9BF8u)
+#define TARGET_TIERS  0x08C2C160u   /* rows of distance, angle, points */
+#define TARGET_RANGE  0xB2ACu       /* how far she can lock on, 1 = 5000 (0x08AB6374) */
+#define TARGET_WEIGHT 0x08C3C5ACu   /* -> object, +0xC74: the angle's share of the points */
+#define LOCK_VIEW_ANG 0.6f          /* about the half width of the picture (radians) */
+#define LOCK_NEAR_ANG 1.2f          /* just off it */
+#define LOCK_VIEW_LEN 2000.0f       /* the last distance tier: no points for anything further away */
+#define LOCK_KEEP_LEN 3000.0f       /* the game locks on this far (seen up to 3400) */
+static int s_l_turned = 0;                           /* the camera was turned when L was pressed */
+static int in_ram(uint32_t a) { return a >= 0x08800000u && a < 0x0A000000u - 0x1000u && !(a & 3u); }
+typedef struct { float eye[3], dir[3], flat[2], w, elev, range, pts[3], len, ang; uint32_t id[3]; int n; } LockScan;   /* best of: all, on screen, just off it */
+static void lock_scan(uint32_t node, LockScan *k, int depth) {
+    if (!in_ram(node) || depth > 24 || k->n++ > 200) return;
+    const uint32_t id = MEM_R32(node + 0x10u), p = node + 0x14u, flags = MEM_R32(node + 0x18u), pos = MEM_R32(p);
+    int ok = (flags & 9u) == 1u && in_ram(pos);
+    const uint32_t head = MEM_R32(s_aya + 0xF28u);   /* the ones the game leaves out (a list) */
+    if (ok && in_ram(head)) {
+        uint32_t e = MEM_R32(head);
+        for (int i = 0; i < 32 && e != head && in_ram(e); i++, e = MEM_R32(e)) if (MEM_R32(e + 8u) == id) ok = 0;
+    }
+    if (ok) {                                        /* too far away, above or below her */
+        const float x = rdf(pos) - rdf(s_aya + 0x50u), y = rdf(pos + 4) - rdf(s_aya + 0x54u), z = rdf(pos + 8) - rdf(s_aya + 0x58u);
+        ok = fabsf(atan2f(y, sqrtf(x * x + z * z))) < k->elev && x * x + y * y + z * z <= k->range * k->range;
+    }
+    if (ok) {
+        const float x = rdf(pos) - k->eye[0], y = rdf(pos + 4) - k->eye[1], z = rdf(pos + 8) - k->eye[2], len = sqrtf(x * x + y * y + z * z);
+        const float c = len > 1.0f ? (x * k->dir[0] + y * k->dir[1] + z * k->dir[2]) / len : 1.0f;
+        const float ang = acosf(c > 1.0f ? 1.0f : c < -1.0f ? -1.0f : c);
+        /* the points go by the camera's direction without its tilt (0x08B20E90) */
+        const float f = len > 1.0f ? (x * k->flat[0] + z * k->flat[1]) / len : 1.0f, off = acosf(f > 1.0f ? 1.0f : f < -1.0f ? -1.0f : f);
+        float pts = 0.0f;
+        for (int i = 0; i < 4; i++) {
+            const uint32_t t = TARGET_TIERS + 12u * i;
+            const float d0 = rdf(t), a0 = rdf(t + 4), m = rdf(t + 8), d1 = rdf(t + 12), a1 = rdf(t + 16);
+            if (len >= d0 && len < d1) pts += m * (1.0f - k->w) * (1.0f - (len - d0) / (d1 - d0));
+            if (off >= a0 && off < a1) pts += m * k->w * (1.0f - (off - a0) / (a1 - a0));
+        }
+        if (pts > k->pts[0]) { k->pts[0] = pts; k->id[0] = id; k->len = len; k->ang = ang; }
+        const int in = ang <= LOCK_VIEW_ANG ? 1 : ang <= LOCK_NEAR_ANG ? 2 : 0;
+        if (in && len < LOCK_VIEW_LEN && pts > k->pts[in]) { k->pts[in] = pts; k->id[in] = id; }
+    }
+    lock_scan(MEM_R32(node + 8u), k, depth + 1); lock_scan(MEM_R32(node + 12u), k, depth + 1);
+}
+static uint32_t lock_pick(uint32_t mgr) {            /* -1: leave it to the game */
+    const uint32_t cam = MEM_R32(s_aya + 0x168Cu), map = MEM_R32(mgr + 0xF8u), wt = MEM_R32(TARGET_WEIGHT);
+    if (!in_ram(cam) || !in_ram(map) || !in_ram(wt)) return 0xFFFFFFFFu;
+    LockScan k = { .w = rdf(wt + 0xC74u), .elev = rdf(LOCK_ELEV_ADDR), .range = 5000.0f * rdf(mgr + TARGET_RANGE), .pts = { -1.0f, -1.0f, -1.0f } };
+    float n = 0.0f;
+    for (int i = 0; i < 3; i++) { k.eye[i] = rdf(cam + 0x10u + 4 * i); k.dir[i] = rdf(cam + 0x20u + 4 * i) - k.eye[i]; n += k.dir[i] * k.dir[i]; }
+    n = sqrtf(n);
+    if (!(n > 1.0f && n < 1e5f && k.w >= 0.0f && k.w <= 1.0f)) return 0xFFFFFFFFu;
+    for (int i = 0; i < 3; i++) k.dir[i] /= n;
+    const float h = sqrtf(k.dir[0] * k.dir[0] + k.dir[2] * k.dir[2]);
+    if (h < 0.1f) return 0xFFFFFFFFu;
+    k.flat[0] = k.dir[0] / h; k.flat[1] = k.dir[2] / h;
+    lock_scan(MEM_R32(map + 4u), &k, 0);
+    if (k.pts[0] < 0.0f) return 0xFFFFFFFFu;
+    if (k.ang > LOCK_VIEW_ANG) {
+        if (k.pts[1] >= 0.0f) return k.id[1];
+        if (k.pts[2] >= 0.0f) return k.id[2];
+        return 0xFFFFFFFFu;
+    }
+    /* on screen already: that one, because a frame later the points may favour another */
+    return k.len < LOCK_KEEP_LEN ? k.id[0] : 0xFFFFFFFFu;
+}
+static void lock_in_view(int on) {
+    static uint32_t ours = 0xFFFFFFFFu;              /* what we put there */
+    static int use = -1; if (use < 0) { const char *e = getenv("SR_LOCKVIEW"); use = !(e && e[0] == '0'); }
+    const uint32_t mgr = MEM_R32(TARGETS_PTR);
+    if (!use || !in_ram(mgr) || !in_ram(mgr + TARGET_RANGE)) return;
+    const uint32_t field = mgr + TARGET_FORCED, was = MEM_R32(field);
+    if (was != 0xFFFFFFFFu && was != ours) return;   /* the game's own */
+    const uint32_t want = on && s_l_turned && aya_live() && !locked_on() ? lock_pick(mgr) : 0xFFFFFFFFu;
+    if (want != was) MEM_W32(field, want);
+    ours = want;
+}
+
 /* Aim along the camera: L aims wherever Aya faces, and turning the camera doesn't turn her.
  * When L is pressed with the camera turned (and the left stick idle), hold L back for a few
  * samples and feed "left stick forward" instead: the game's own camera-relative movement turns
@@ -562,6 +647,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
          * to our view for an aim that never starts (issue #26: she snapped to the camera's way). */
         if ((*btn & 0x0100u) && !s_aiming) {          /* pressed; known no-aim place: at once */
             s_l_tick = s_ticks; s_l_noaim = s_noaim_area; s_latched = 0; s_aim_carry = 1; s_aim_cam = 0;
+            s_l_turned = s_style || fabsf(s_yaw_off) > 0.2f;   /* modern and centred: always their own direction */
             { extern void ge_skin_watch(int); ge_skin_watch(20); }
             if (s_noaim_area) s_aim_pending = 0;
             s_press_face_ok = aya_live();
@@ -606,6 +692,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     s_aiming = (*btn & 0x0100u) != 0;
     const int by_hand = s_free_aim && s_aiming && s_aim_moved && !s_aim_stick;
     lock_search(!by_hand);
+    lock_in_view(s_aiming && !by_hand && s_ticks - s_l_tick < 30);
 }
 
 /* Rotate the eye of the camera object at base (eye +0x10, target +0x20) around its target by
@@ -1000,6 +1087,7 @@ static void ease_view(uint32_t src, const float *eye, const float *tgt, double t
 #define AIM_FRESH     30         /* pad reads after L is pressed in which the aim camera may cut */
 #define AIM_SETTLE    14         /* reads the spring stays soft: the game's blend takes ten */
 #define AIM_SPRING    16.0f      /* 1/s: a turn takes about a quarter of a second */
+#define AIM_TURN_MAX  5.0f       /* rad/s, about 290 degrees: to an enemy behind the camera it was up to 29 a frame */
 #define AIM_CUT_ANG   0.12f      /* a cut: the view turns this much in one frame (radians) ... */
 #define AIM_CUT_EYE   50.0f      /* ... or the eye moves this far */
 enum { VS_YAW, VS_PITCH, VS_LEN, VS_AROUND, VS_R, VS_H, VS_N };   /* a view, as seen from Aya */
@@ -1013,6 +1101,8 @@ static int s_held = 0;                               /* classic: the last view w
 static unsigned s_ae_until;
 static uint32_t s_ae_lock;
 static float s_ae_x[VS_N], s_ae_v[VS_N];
+static float s_ae_to[VS_N], s_ae_aim;                /* where the spring went last frame, and the aim */
+static int s_ae_moved = 0;                           /* ... with the player turning it */
 
 static float wrap_pi(float a) {
     while (a > 3.14159265f) a -= 6.2831853f;
@@ -1062,9 +1152,10 @@ static void view_shown(uint32_t src) {               /* once per frame, after ev
 
 static void spring_start(void) {                     /* from the view shown last, at the speed it had */
     memcpy(s_ae_x, s_shown_vs, sizeof(s_ae_x)); memcpy(s_ae_v, s_shown_vel, sizeof(s_ae_v));
-    s_ae_on = 1; s_ae_hand = 0; s_ae_until = s_ticks + AIM_SETTLE;
+    s_ae_on = 1; s_ae_hand = s_ae_moved = 0; s_ae_until = s_ticks + AIM_SETTLE;
 }
-static void spring_step(float *v) {                  /* v: where to; replaced by the view to show */
+/* v: where to; replaced by the view to show. aim: no faster than AIM_TURN_MAX, however far it is. */
+static void spring_step(float *v, int aim) {
     float to[VS_N], dt = (float)(now_s() - s_shown_t);
     if (dt < 0.005f) dt = 0.005f;
     if (dt > 0.07f) dt = 0.07f;
@@ -1073,10 +1164,25 @@ static void spring_step(float *v) {                  /* v: where to; replaced by
     const float w = AIM_SPRING * (over > 0 ? 1.0f + 0.25f * (float)over : 1.0f), ex = expf(-w * dt);
     view_state(v, s_ae_x, to);
     if (s_ae_hand) { s_ae_x[VS_YAW] = to[VS_YAW]; s_ae_x[VS_AROUND] = to[VS_AROUND]; s_ae_v[VS_YAW] = s_ae_v[VS_AROUND] = 0.0f; }
+    /* The player took over during the swing: their turn goes through, only the rest is eased. The
+     * game's own move off the enemy comes in the same frames, so no more than they turned the aim. */
+    const int moved = aim && s_aim_moved && s_aim_active;
+    if (moved && s_ae_moved && !s_ae_hand) {
+        const float by = fmaxf(-0.35f, fminf(0.35f, wrap_pi(s_aim_yaw - s_ae_aim)));
+        for (int i = VS_YAW; i <= VS_AROUND; i += VS_AROUND - VS_YAW) {
+            const float t = to[i] - s_ae_to[i];
+            if (t * by > 0.0f) s_ae_x[i] += fabsf(t) < fabsf(by) ? t : by;
+        }
+    }
+    s_ae_moved = moved; s_ae_aim = s_aim_yaw; memcpy(s_ae_to, to, sizeof(to));
     for (int i = 0; i < VS_N; i++) {
-        const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt;
+        const float d = s_ae_x[i] - to[i], q = (s_ae_v[i] + w * d) * dt, x0 = s_ae_x[i];
         s_ae_v[i] = (s_ae_v[i] - w * q) * ex;
         s_ae_x[i] = to[i] + (d + q) * ex;
+        if (aim && (i == VS_YAW || i == VS_PITCH || i == VS_AROUND) && fabsf(s_ae_x[i] - x0) > AIM_TURN_MAX * dt) {
+            s_ae_v[i] = copysignf(AIM_TURN_MAX, s_ae_x[i] - x0); s_ae_x[i] = x0 + s_ae_v[i] * dt;
+            if (over > -4) s_ae_until = s_ticks + 4;   /* still on the way: don't stiffen yet, it would stop dead */
+        }
     }
     if (!view_sane(s_ae_x) || (over > 0 && fabsf(s_ae_x[VS_YAW] - to[VS_YAW]) < 0.01f && fabsf(s_ae_x[VS_PITCH] - to[VS_PITCH]) < 0.01f &&
          fabsf(s_ae_x[VS_R] - to[VS_R]) < 4.0f && fabsf(s_ae_x[VS_AROUND] - to[VS_AROUND]) * to[VS_R] < 4.0f) || over > 40)
@@ -1121,8 +1227,14 @@ static void aim_ease(uint32_t src) {
      * up to 18 degrees in one frame. With the stick already turning the aim, that is eased too, but
      * the turn itself is the player's and goes straight through (#31). */
     else if (!s_ae_on && s_aiming && s_aim_moved && s_ae_live <= 2 && view_cut(s_ae_raw, v)) { spring_start(); s_ae_hand = 1; }
+    /* A locked enemy that leaps past close by turns the view as fast as a cut. */
+    else if (!s_ae_on && s_aiming && !s_aim_moved && s_ae_live && lock != 0xFFFFFFFFu) {
+        float a[3], b[3]; view_angles(s_ae_raw, &a[0], &a[1], &a[2]); view_angles(v, &b[0], &b[1], &b[2]);
+        const float dt = fminf(0.07f, fmaxf(0.016f, (float)(now_s() - s_shown_t)));
+        if (fabsf(wrap_pi(b[0] - a[0])) > AIM_TURN_MAX * dt) spring_start();
+    }
     memcpy(s_ae_raw, v, sizeof(v)); s_ae_live++;
-    if (s_ae_on) spring_step(v);
+    if (s_ae_on) spring_step(v, 1);
     for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
     memcpy(s_ae_wrote, v, sizeof(v));
 }
@@ -1263,7 +1375,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                     if (s_held && s_shown_ok && aya_live()) spring_start();
                     s_held = 0;
                     if (s_ae_on && s_shown_ok && aya_live()) {
-                        float v[6]; view_rd(src, v); spring_step(v);
+                        float v[6]; view_rd(src, v); spring_step(v, 0);
                         for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
                     } else s_ae_on = 0;
                     for (int i = 0; i < 3; i++) { s_fv_eye[i] = rdf(src + 0x10 + 4 * i); s_fv_tgt[i] = rdf(src + 0x20 + 4 * i); }
