@@ -834,6 +834,7 @@ static VkBuffer s_shot_buf; static VkDeviceMemory s_shot_mem; static void *s_sho
 static VkDeviceSize s_shot_cap = 0;
 static int s_shot_w = 0, s_shot_h = 0, s_shot_pending = 0;
 static int s_shot_png = 0, s_shot_rep = 0;       /* this copy is for: F12's PNG, a bug report */
+static int s_shot_seq = 0;                       /* or a "shotseq" frame */
 
 /* Record a copy of `src` (TRANSFER_SRC, w x h BGRA) into the screenshot buffer. */
 static void shot_record(VkImage src, int w, int h) {
@@ -865,6 +866,48 @@ static void shot_record(VkImage src, int w, int h) {
     s_shot_w = w; s_shot_h = h; s_shot_pending = 1;
 }
 
+static int shot_png(void *px, int w, int h, const WCHAR *name) {
+    static const CLSID png = { 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
+    for (int i = 0; i < w * h; i++) ((uint32_t *)px)[i] |= 0xFF000000u;   /* the alpha byte is not image content */
+    void *bmp = NULL;
+    const int ok = GdipCreateBitmapFromScan0(w, h, w * 4, 0x0026200A /* 32bppARGB */, (BYTE *)px, &bmp) == 0 && bmp &&
+                   GdipSaveImageToFile(bmp, name, &png, NULL) == 0;
+    if (bmp) GdipDisposeImage(bmp);
+    return ok;
+}
+/* "shotseq": the game thread only copies the frame, a thread of its own writes the PNGs. Writing them
+ * on the game thread (5-40 ms each) made every vblank late and moved the frames against the game's
+ * logic, which hid the timing bugs the sequence was meant to show. */
+typedef struct SeqShot { struct SeqShot *next; int w, h; char path[300]; uint32_t px[]; } SeqShot;
+static SRWLOCK s_seq_lock = SRWLOCK_INIT; static CONDITION_VARIABLE s_seq_cv = CONDITION_VARIABLE_INIT;
+static SeqShot *s_seq_head = NULL, **s_seq_tail = &s_seq_head;
+static DWORD WINAPI seq_writer(LPVOID arg) {
+    (void)arg;
+    for (;;) {
+        AcquireSRWLockExclusive(&s_seq_lock);
+        while (!s_seq_head) SleepConditionVariableSRW(&s_seq_cv, &s_seq_lock, INFINITE, 0);
+        SeqShot *q = s_seq_head;
+        if (!(s_seq_head = q->next)) s_seq_tail = &s_seq_head;
+        ReleaseSRWLockExclusive(&s_seq_lock);
+        WCHAR name[300]; _snwprintf(name, 300, L"%hs", q->path); name[299] = 0;
+        if (!shot_png(q->px, q->w, q->h, name)) fprintf(stderr, "screenshot: failed %s\n", q->path);
+        free(q);
+    }
+}
+static int seq_push(const void *px, int w, int h, const char *path) {
+    static HANDLE th = NULL;
+    if (!th) { th = CreateThread(NULL, 0, seq_writer, NULL, 0, NULL); if (!th) return 0; SetThreadPriority(th, THREAD_PRIORITY_BELOW_NORMAL); }
+    SeqShot *q = (SeqShot *)malloc(sizeof(SeqShot) + (size_t)w * h * 4);
+    if (!q) return 0;
+    q->next = NULL; q->w = w; q->h = h; snprintf(q->path, sizeof(q->path), "%s", path);
+    memcpy(q->px, px, (size_t)w * h * 4);
+    AcquireSRWLockExclusive(&s_seq_lock);
+    *s_seq_tail = q; s_seq_tail = &q->next;
+    ReleaseSRWLockExclusive(&s_seq_lock);
+    WakeConditionVariable(&s_seq_cv);
+    return 1;
+}
+
 /* After the present's fence: write the PNG. */
 static void shot_save(void) {
     if (!s_shot_pending) return;
@@ -873,6 +916,7 @@ static void shot_save(void) {
     if (!s_shot_png) return;
     static ULONG_PTR token = 0;
     if (!token) { GpStartupIn in = { 1, NULL, FALSE, FALSE }; if (GdiplusStartup(&token, &in, NULL) != 0) { token = 0; return; } }
+    if (s_shot_seq && seq_push(s_shot_map, s_shot_w, s_shot_h, s_shot_path)) { s_shot_path[0] = 0; return; }
     WCHAR name[400];
     const char *sd = getenv("SR_SHOTDIR");
     const int named = (sd && s_shot_name[0]) || s_shot_path[0];
@@ -891,15 +935,7 @@ static void shot_save(void) {
                    st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
     }
     name[399] = 0;
-    /* the alpha byte of the frame is not image content: force opaque */
-    uint32_t *px = (uint32_t *)s_shot_map;
-    for (int i = 0; i < s_shot_w * s_shot_h; i++) px[i] |= 0xFF000000u;
-    static const CLSID png = { 0x557CF406, 0x1A04, 0x11D3, { 0x9A, 0x73, 0x00, 0x00, 0xF8, 0x1E, 0xF3, 0x2E } };
-    void *bmp = NULL;
-    int ok = GdipCreateBitmapFromScan0(s_shot_w, s_shot_h, s_shot_w * 4, 0x0026200A /* 32bppARGB */,
-                                       (BYTE *)s_shot_map, &bmp) == 0 && bmp &&
-             GdipSaveImageToFile(bmp, name, &png, NULL) == 0;
-    if (bmp) GdipDisposeImage(bmp);
+    const int ok = shot_png(s_shot_map, s_shot_w, s_shot_h, name);
     char msg[160];
     if (ok) snprintf(msg, sizeof(msg), "Screenshot saved (%dx%d)", s_shot_w, s_shot_h);
     else snprintf(msg, sizeof(msg), "Screenshot failed");
@@ -1531,7 +1567,8 @@ static int present_common(VkImage src, int srcw, int srch, int do_upload) {
             src = s_visimg;
         }
 
-        if (!s_shot_req && s_seq_left > 0) {
+        s_shot_seq = !s_shot_req && s_seq_left > 0;
+        if (s_shot_seq) {
             { extern long long ctrlsrv_samples(void);
               snprintf(s_shot_path, sizeof(s_shot_path), "%s/s%04d_v%06lld%s.png", s_seq_dir, s_seq_n++, ctrlsrv_samples(), g_sdl3vk_mid ? "m" : ""); }
             s_seq_left--; s_shot_req = 1;

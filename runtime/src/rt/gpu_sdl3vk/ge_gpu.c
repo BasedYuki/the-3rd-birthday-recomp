@@ -2149,31 +2149,65 @@ static int fi_origin(const float *m, float *o) {       /* where a draw's own ori
     return 1;
 }
 static int inv44(const float *m, float *o);
-/* Where a previous-frame draw's origin lands seen through the current frame's camera pvc (NDC):
- * its clip position taken back to the world with its own view-projection, then forward with
- * pvc. Comparing draws on screen frame against frame paired the wrong ones while the camera
+static int fi_flat(const float *pv);
+/* Where the previous frame's draws land seen through this frame's camera (NDC): the origin's clip
+ * position taken back to the world with the previous main camera, then forward with this frame's.
+ * Comparing draws on screen frame against frame paired the wrong ones while the camera
  * turned fast (everything shifts on screen, a neighbour's old place can be nearer), twice as
  * soon with widescreen, which fits twice the view in the same screen (#22, #31: barriers
  * sliding into each other, hair strips and other same-key pieces stretching at 60 fps). With
  * the camera still this is the plain screen origin (menus, #11).
- * Only draws on the main camera in both frames are taken through it: the game sometimes puts an
- * object's own transform into the GE view matrix, and taking such a pv back to the world gives
- * the object's local origin, the same for every candidate, so all of them would look equally
- * near. Those keep the on-screen comparison. */
+ * The game puts many effects' own transform into the GE view matrix (each lamp's glow, neon signs,
+ * smoke), so their pv is another one although they stand in the world. Taken back with their own pv
+ * they would all give the object's local origin, the same for every candidate; with the main camera it
+ * works for them too, as long as only x, y and w are used (their projection often has another near
+ * plane, or pulls them a little forward). They were compared on screen: a turning camera paired a glow
+ * with the next lamp's, or with none when their number changed, and it stayed where this frame has it
+ * while its lamp was drawn halfway back (#15: things doubling). Some belong to the screen instead (a
+ * 3D radar): for these draws the nearer of both places counts. */
 static const float *s_fi_pvp, *s_fi_pvc;   /* main cameras of the previous / current frame (fi_replay) */
-static float s_fi_pvp_inv[16]; static int s_fi_pvp_ok;
-static int fi_origin_prev(const FiDraw *p, const float *pvc, float *o) {
-    static int old = -1; if (old < 0) old = getenv("SR_FIOLDMATCH") ? 1 : 0;   /* tests: the on-screen comparison */
-    if (old || !s_fi_pvp_ok || !s_fi_pvc || !memcmp(p->pv, pvc, sizeof(p->pv)) ||
-        memcmp(p->pv, s_fi_pvp, sizeof(p->pv)) || memcmp(pvc, s_fi_pvc, sizeof(p->pv))) return fi_origin(p->m, o);
-    const float *cinv = s_fi_pvp_inv;
-    const float c[4] = { p->m[12], p->m[13], p->m[14], p->m[15] };
-    float w[4], q[4];
-    for (int r = 0; r < 4; r++) w[r] = cinv[r] * c[0] + cinv[4 + r] * c[1] + cinv[8 + r] * c[2] + cinv[12 + r] * c[3];
-    for (int r = 0; r < 4; r++) q[r] = pvc[r] * w[0] + pvc[4 + r] * w[1] + pvc[8 + r] * w[2] + pvc[12 + r] * w[3];
-    if (fabsf(q[3]) < 1e-6f) return 0;
-    o[0] = q[0] / q[3]; o[1] = q[1] / q[3];
-    return 1;
+static int fi_old_match(void) { static int v = -1; if (v < 0) v = getenv("SR_FIOLDMATCH") ? 1 : 0; return v; }   /* tests: on-screen comparison */
+static float   s_fi_po[FI_MAX_DRAWS][2];   /* per previous draw: its origin seen through this frame's camera */
+static uint8_t s_fi_po_ok[FI_MAX_DRAWS];
+static void fi_prev_origins(const FiFrame *prev) {
+    const float *p = s_fi_pvp, *c = s_fi_pvc;
+    const double a0 = p[0], a1 = p[4], a2 = p[8], b0 = p[1], b1 = p[5], b2 = p[9], c0 = p[3], c1 = p[7], c2 = p[11];
+    const double det = a0 * (b1 * c2 - b2 * c1) - a1 * (b0 * c2 - b2 * c0) + a2 * (b0 * c1 - b1 * c0);
+    for (int i = 0; i < prev->nd; i++) {
+        const float *m = prev->d[i].m;
+        s_fi_po_ok[i] = 0;
+        if (fabs(det) < 1e-12 || fi_old_match() || fi_flat(prev->d[i].pv)) continue;
+        const double x = m[12] - p[12], y = m[13] - p[13], z = m[15] - p[15];
+        const double wx = (x * (b1 * c2 - b2 * c1) - a1 * (y * c2 - b2 * z) + a2 * (y * c1 - b1 * z)) / det;
+        const double wy = (a0 * (y * c2 - b2 * z) - x * (b0 * c2 - b2 * c0) + a2 * (b0 * z - y * c0)) / det;
+        const double wz = (a0 * (b1 * z - y * c1) - a1 * (b0 * z - y * c0) + x * (b0 * c1 - b1 * c0)) / det;
+        const double w = c[3] * wx + c[7] * wy + c[11] * wz + c[15];
+        if (fabs(w) < 1e-6) continue;
+        s_fi_po[i][0] = (float)((c[0] * wx + c[4] * wy + c[8] * wz + c[12]) / w);
+        s_fi_po[i][1] = (float)((c[1] * wx + c[5] * wy + c[9] * wz + c[13]) / w);
+        s_fi_po_ok[i] = 1;
+    }
+}
+/* How far (squared, NDC) the previous draw j was from x, whose origin is at ox. */
+static float fi_dist2(const FiFrame *f, int j, const FiDraw *x, const float *ox) {
+    float d = 1e30f, o[2];
+    if (s_fi_po_ok[j]) {
+        d = (s_fi_po[j][0] - ox[0]) * (s_fi_po[j][0] - ox[0]) + (s_fi_po[j][1] - ox[1]) * (s_fi_po[j][1] - ox[1]);
+        if (!memcmp(x->pv, s_fi_pvc, sizeof(x->pv)) && !memcmp(f->d[j].pv, s_fi_pvp, sizeof(x->pv))) return d;
+    }
+    if (fi_origin(f->d[j].m, o)) d = fminf(d, (o[0] - ox[0]) * (o[0] - ox[0]) + (o[1] - ox[1]) * (o[1] - ox[1]));
+    return d;
+}
+/* Does this draw stand in the world the main camera shows (pvc, its inverse inv)? Then a draw with
+ * no partner takes the camera's step. True for the main camera, and for an object's transform put into
+ * the view matrix, whatever it turns, moves or scales; the near plane tells the others (radar,
+ * models in menus) apart. */
+static int fi_in_world(const float *pv, const float *pvc, const float *inv) {
+    if (!memcmp(pv, pvc, 16 * sizeof(float))) return 1;
+    if (fi_old_match()) return 0;
+    float r[4];                            /* last row of inv * pv: (0, 0, 0, 1) for an object's transform */
+    for (int c = 0; c < 4; c++) r[c] = inv[3] * pv[c * 4] + inv[7] * pv[c * 4 + 1] + inv[11] * pv[c * 4 + 2] + inv[15] * pv[c * 4 + 3];
+    return fabsf(r[0]) < 0.01f && fabsf(r[1]) < 0.01f && r[3] > 0.8f && r[3] < 1.5f;
 }
 /* The previous frame's draw for x. Draws with the same key are told apart by their order in the
  * frame, but when one of them comes or goes (a blinking "NEW" tag in a menu, issue #11) the
@@ -2200,10 +2234,7 @@ static int fi_match(const FiFrame *f, const FiFrame *cur, const FiDraw *x) {
     if ((n == 1 && !strict) || n > FI_NEAREST_MAX || !have_o) {
         const int j = fi_find(f, x);
         if (j < 0 || s_fi_used[j]) return -1;
-        if (strict && have_o) {
-            float oj[2];
-            if (!fi_origin_prev(&f->d[j], x->pv, oj) || fabsf(oj[0] - ox[0]) + fabsf(oj[1] - ox[1]) > FI_SAME_POS) return -1;
-        }
+        if (strict && have_o && fi_dist2(f, j, x, ox) > FI_SAME_POS * FI_SAME_POS) return -1;
         s_fi_used[j] = 1;
         return j;
     }
@@ -2214,7 +2245,6 @@ static int fi_match(const FiFrame *f, const FiFrame *cur, const FiDraw *x) {
         q.occ = k;
         const int j = fi_find(f, &q);
         if (j < 0 || s_fi_used[j]) continue;
-        float oj[2];
         if (s_fi_dbg5) {
             float o2[2];
             if (fi_origin(f->d[j].m, o2)) {
@@ -2222,18 +2252,16 @@ static int fi_match(const FiFrame *f, const FiFrame *cur, const FiDraw *x) {
                 if (d2 < obd) { obd = d2; obest = j; }
             }
         }
-        if (!fi_origin_prev(&f->d[j], x->pv, oj)) continue;
-        const float d = (oj[0] - ox[0]) * (oj[0] - ox[0]) + (oj[1] - ox[1]) * (oj[1] - ox[1]);
+        const float d = fi_dist2(f, j, x, ox);
         if (d < bd) { bd = d; best = j; }
     }
     if (s_fi_dbg5 && n > 1) {
         s_fi_dbg5_n++;
         if (obest != best && best >= 0 && obest >= 0) {
             s_fi_dbg5_diff++;
-            float oo[2];   /* where the old pick really was, seen through this frame's camera */
-            if (fi_origin_prev(&f->d[obest], x->pv, oo)) {
-                const float od = sqrtf((oo[0] - ox[0]) * (oo[0] - ox[0]) + (oo[1] - ox[1]) * (oo[1] - ox[1]));
-                s_fi_dbg5_old += od; if (sqrtf(bd) > s_fi_dbg5_newmax) s_fi_dbg5_newmax = sqrtf(bd);
+            const float od2 = fi_dist2(f, obest, x, ox);   /* where the old pick really was */
+            if (od2 < 1e30f) {
+                s_fi_dbg5_old += sqrtf(od2); if (sqrtf(bd) > s_fi_dbg5_newmax) s_fi_dbg5_newmax = sqrtf(bd);
             }
         }
         if (s_fi_dbg5_n % 5000 == 0) { fprintf(stderr, "FIDBG5 %lu of %lu same-key matches differ from on-screen nearest\n", s_fi_dbg5_diff, 5000UL);
@@ -2300,6 +2328,26 @@ static const float *fi_main_pv(const FiFrame *f) {
         if (n > bestn || fi_flat(f->d[best].pv)) { bestn = n; best = i; }
     }
     return best >= 0 ? f->d[best].pv : NULL;
+}
+
+/* The game draws Aya and what she carries with another near plane while the camera is close to her
+ * (after clearing the depth buffer, so that nothing cuts into her) and goes back to the usual one from
+ * one frame to the next. The same place then has quite another depth: put halfway, she was behind the
+ * scenery for one in-between frame. A previous frame's matrix is given this frame's near
+ * plane (ge.c, transform_vtx_clip, does the same for skinned vertices). m: the draw's previous matrix,
+ * pvp / pvc: its view-projection in the previous and the current frame. */
+static void fi_same_depth(float *m, const float *pvp, const float *pvc) {
+    float s[2], b[2];                      /* clip z = s * clip w + b */
+    for (int i = 0; i < 2; i++) {
+        const float *p = i ? pvc : pvp;
+        const float ww = p[3] * p[3] + p[7] * p[7] + p[11] * p[11];
+        if (ww == 0.0f) return;
+        s[i] = (p[2] * p[3] + p[6] * p[7] + p[10] * p[11]) / ww;
+        b[i] = p[14] - s[i] * p[15];
+    }
+    if (fabsf(b[1] - b[0]) <= 0.05f * fabsf(b[1])) return;   /* the same one */
+    for (int c = 0; c < 4; c++) m[c * 4 + 2] += (s[1] - s[0]) * m[c * 4 + 3];
+    m[14] += b[1] - b[0];
 }
 
 /* Where a matrix sends a few points around the view, as a screen-scale distance: used to tell
@@ -2392,14 +2440,15 @@ static int fi_replay(Target *disp, float t) {
         if (!inv44(pvc, inv)) return -1;
         mul44(mid, inv, cam);
     }
-    s_fi_pvp = pvp; s_fi_pvc = pvc; s_fi_pvp_ok = inv44(pvp, s_fi_pvp_inv);
+    s_fi_pvp = pvp; s_fi_pvc = pvc;
     memset(s_fi_used, 0, (size_t)prev->nd);
+    fi_prev_origins(prev);
     for (int i = 0; i < cur->nd; i++) {
         const FiDraw *x = &cur->d[i];
         PushVS *v = &s_fi_vs[i];
         memset(v, 0, sizeof(*v));
         if (fi_flat(x->pv)) { s_fi_stat[0][2]++; continue; }   /* HUD, menus: drawn as is */
-        const int j = fi_match(prev, cur, x);
+        const int j = fi_match(prev, cur, x), in_world = fi_in_world(x->pv, pvc, inv);
         float R[16];
         int have = 0;
         {   /* SR_FIDBG=1: why draws do (not) match the previous frame */
@@ -2412,9 +2461,11 @@ static int fi_replay(Target *disp, float t) {
                         j >= 0 ? fi_screen_jump(prev->d[j].m, x->m) : -1.0f);
             }
         }
-        if (j >= 0 && fi_screen_jump(prev->d[j].m, x->m) < 0.6f) {
+        float pm[16];                                      /* the partner's matrix */
+        if (j >= 0) { memcpy(pm, prev->d[j].m, sizeof(pm)); fi_same_depth(pm, prev->d[j].pv, x->pv); }
+        if (j >= 0 && fi_screen_jump(pm, x->m) < 0.6f) {
             float mid[16], ix[16];
-            for (int k = 0; k < 16; k++) mid[k] = prev->d[j].m[k] + (x->m[k] - prev->d[j].m[k]) * t;
+            for (int k = 0; k < 16; k++) mid[k] = pm[k] + (x->m[k] - pm[k]) * t;
             if (inv44(x->m, ix)) { mul44(mid, ix, R); have = 1; }
             static int dbg2 = -1;   /* SR_FIDBG2=1: draws that move in the in-between frame */
             if (dbg2 < 0) dbg2 = getenv("SR_FIDBG2") ? 1 : 0;
@@ -2432,19 +2483,19 @@ static int fi_replay(Target *disp, float t) {
         }
         {   /* matching statistics (stats line): 0 matched, 1 camera only, 2 drawn as is */
             const int skin = ((x->key[0] >> 9) & 3) != 0;
-            const int kind = have || (skin && x->has_prev) ? 0 : !memcmp(x->pv, pvc, sizeof(x->pv)) ? 1 : 2;
+            const int kind = have || (skin && x->has_prev) ? 0 : in_world ? 1 : 2;
             s_fi_stat[skin][kind]++;
         }
-        {   /* SR_FIDBG4="x0 x1 y0 y1" (NDC): every draw whose origin is inside, every 30th replay */
-            static int dbg4 = -1; static float bx[4];
-            if (dbg4 < 0) { const char *e = getenv("SR_FIDBG4"); dbg4 = e && sscanf(e, "%f %f %f %f", &bx[0], &bx[1], &bx[2], &bx[3]) == 4; }
+        {   /* SR_FIDBG4="x0 x1 y0 y1 [n]" (NDC): every draw whose origin is inside, every n-th (30th) replay */
+            static int dbg4 = -1, ev4 = 30; static float bx[4];
+            if (dbg4 < 0) { const char *e = getenv("SR_FIDBG4"); dbg4 = e && sscanf(e, "%f %f %f %f %d", &bx[0], &bx[1], &bx[2], &bx[3], &ev4) >= 4; }
             float a[2];
-            if (dbg4 && (s_cnt_interp % 30) == 0 && fi_origin(x->m, a) && a[0] >= bx[0] && a[0] <= bx[1] && a[1] >= bx[2] && a[1] <= bx[3]) {
+            if (dbg4 && (s_cnt_interp % (unsigned)ev4) == 0 && fi_origin(x->m, a) && a[0] >= bx[0] && a[0] <= bx[1] && a[1] >= bx[2] && a[1] <= bx[3]) {
                 float b[2] = { 0, 0 }; if (j >= 0) fi_origin(prev->d[j].m, b);
-                fprintf(stderr, "FIDBG4 n%lu draw %d key %x/%u/%u/%06x occ %u/%u prev %u -> %d pocc %d skin %d hp %d have %d mainpv %d o %.4f,%.4f <- %.4f,%.4f jump %.3f\n",
+                fprintf(stderr, "FIDBG4 n%lu draw %d key %x/%u/%u/%06x occ %u/%u prev %u -> %d pocc %d skin %d hp %d have %d world %d o %.4f,%.4f <- %.4f,%.4f (%.4f,%.4f) jump %.3f\n",
                         (unsigned long)s_cnt_interp, i, x->key[0], x->key[1], x->key[2], x->key[3], x->occ, fi_count(cur, x->key),
                         fi_count(prev, x->key), j, j >= 0 ? (int)prev->d[j].occ : -1, ((x->key[0] >> 9) & 3) != 0, x->has_prev, have,
-                        !memcmp(x->pv, pvc, sizeof(x->pv)), a[0], a[1], b[0], b[1], j >= 0 ? fi_screen_jump(prev->d[j].m, x->m) : -1.0f);
+                        in_world, a[0], a[1], b[0], b[1], j >= 0 ? s_fi_po[j][0] : 0.0f, j >= 0 ? s_fi_po[j][1] : 0.0f, j >= 0 ? fi_screen_jump(prev->d[j].m, x->m) : -1.0f);
             }
         }
         /* A skinned draw whose last-frame bones were found (skin_track, ge.c) carries every
@@ -2465,7 +2516,7 @@ static int fi_replay(Target *disp, float t) {
                         fi_count(cur, x->key), fi_count(prev, x->key), a[0], a[1]);
             }
         }
-        if (!have && !memcmp(x->pv, pvc, sizeof(x->pv))) { memcpy(R, cam, sizeof(R)); have = 1; }
+        if (!have && in_world) { memcpy(R, cam, sizeof(R)); have = 1; }
         if (!have && skin_pv) { memset(R, 0, sizeof(R)); R[0] = R[5] = R[10] = R[15] = 1.0f; have = 1; }
         if (!have || x->vp[0] == 0.0f || x->vp[1] == 0.0f || x->vp[2] == 0.0f) continue;   /* drawn as is */
         memcpy(v->R, R, sizeof(R));

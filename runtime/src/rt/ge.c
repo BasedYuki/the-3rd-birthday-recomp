@@ -1632,6 +1632,10 @@ static void transform_vtx_clip(uint32_t addr, const VFmt *vf, CVtx *o) {
         mat43_mul(s_skin_prev->world, px, py, pz, &qx, &qy, &qz);
         mat43_mul(s_skin_prev->view, qx, qy, qz, &vx, &vy, &vz);
         mat44_mul(s_skin_prev->proj, vx, vy, vz, &o->pcx, &o->pcy, &o->pcz, &o->pcw);
+        /* depth as this frame's projection gives it: the game moves the near plane for Aya while the
+         * camera is close to her, and in the frame that changes, halfway between both depths was
+         * behind the scenery (she vanished for one in-between frame, #15) */
+        o->pcz = ge.proj[2]*vx + ge.proj[6]*vy + ge.proj[10]*vz + ge.proj[14];
         o->pcx *= s_draw_ws;
         if (o->pcw == 0.0f) o->pcw = 1e-9f;
         if (s_skst_on > 0 && o->cw > 0.0f) {   /* SR_SKINSTAT */
