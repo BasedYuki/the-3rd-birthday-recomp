@@ -236,6 +236,7 @@ void sr_twinstick_set(int id, float v) {
     cfg_save();
 }
 
+static void own_restore(void);
 static double now_s(void) {
     struct timespec ts; timespec_get(&ts, TIME_UTC);
     return (double)ts.tv_sec + ts.tv_nsec * 1e-9;
@@ -266,6 +267,7 @@ void sr_twinstick_tick(void) {
     }
     /* Only while the gameplay camera is live (its hooks ran within the last few frames):
      * a stick push during a movie or menu must not bank an offset for later. */
+    own_restore();
     if (++s_ticks - s_hook_tick > 4) { s_yaw_vel = s_pitch_vel = 0.0f; return; }
     if (s_suspended) {                               /* special camera */
         s_yaw_vel = s_pitch_vel = 0.0f; s_idle_s = 0.0f;
@@ -700,12 +702,15 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
 /* Modern style: the view camera's target we shifted, in case the game doesn't rewrite it every
  * frame like the eye (then the shift is taken off before it is applied again). */
 static uint32_t s_tgt_obj; static float s_tgt_written[3], s_tgt_orig[3];
+static int s_own = 0;                                /* Aya is dead: the game gets its own view back each frame (own_view) */
+static float s_eye_orig[3];                          /* ... its eye, before ours went in */
 /* Modern / centred: when a special camera (aim, Overdive) ends, the view eases from where that
  * camera looked to the follow view over BLEND_S instead of jumping (issue #12). */
 #define BLEND_S 0.35
 static int s_blend_on = 0; static double s_blend_t0;
 static float s_bl_eye[3], s_bl_tgt[3], s_sp_eye[3], s_sp_tgt[3];
 static int s_sp_ok = 0, s_sp_aim = 0;                /* s_sp_aim: it was the aim camera */
+static unsigned s_sp_tick = 0;                       /* pad read when it came on */
 static float s_fv_eye[3], s_fv_tgt[3];               /* the follow view last shown (all styles) */
 static int s_fv_ok = 0;
 static double s_in_t0;                               /* easing into the game's camera (L, no aim) */
@@ -797,7 +802,8 @@ static void rotate_camera(uint32_t base, const char *why) {
     if (elev > ELEV_MAX) elev = ELEV_MAX;
     /* how far the game let its eye go along our line (cam_collide): a wall shortens ours too */
     float wall = 1.0f;
-    if (s_style && view && s_col_len > 1.0f && s_ticks - s_col_tick <= 4) {
+    if (view && s_own) dist /= MODERN_DOLLY;         /* its eye stopped at our distance */
+    else if (s_style && view && s_col_len > 1.0f && s_ticks - s_col_tick <= 4) {
         const float dx = e[0] - s_col_start[0], dy = e[1] - s_col_start[1], dz = e[2] - s_col_start[2];
         wall = sqrtf(dx * dx + dy * dy + dz * dz) / s_col_len;
         if (wall > 1.0f) wall = 1.0f;
@@ -813,7 +819,7 @@ static void rotate_camera(uint32_t base, const char *why) {
         { static int n = 0; static float last = 1.0f; if (getenv("SR_WALLLOG") && fabsf(wall - last) > 0.05f && n++ < 200) { last = wall; fprintf(stderr, "WALL %.2f\n", wall); } }
     }
     float tw[3] = { t[0], t[1], t[2] };              /* the target written back */
-    if (s_style && view) memcpy(s_tgt_orig, t, sizeof(t));
+    if (s_style && view) { memcpy(s_tgt_orig, t, sizeof(t)); memcpy(s_eye_orig, e, sizeof(e)); }
     if (s_style == 1 && view) {                      /* over the shoulder: closer, to the side */
         const float side = MODERN_SIDE * dist * wall;   /* pulled in by a wall: back towards the middle */
         dist *= MODERN_DOLLY;
@@ -878,7 +884,41 @@ static void reset_offset(const char *why) {
         fprintf(stderr, "twinstick: camera cut (%s), offset reset\n", why);
     s_yaw_off = s_pitch_off = 0.0f;
     s_abs_valid = 0;                                 /* modern: take the new shot's direction */
+    s_own = 0;
     memset(s_last, 0, sizeof(s_last));
+}
+
+/* When Aya dies the game no longer sets its camera afresh every frame but moves it on from where it
+ * is: the target over to her body in ten frames, the eye hardly at all. In the modern style that was
+ * our view, over the shoulder and closer, and both were put on top of it again every frame: the view
+ * slid 200 units to the side, turned up to 50 degrees in one frame when check_cut took that for a cut
+ * (#31), and crept into the body. So once she is dead: take our part off again, and give the game its
+ * own view back after every picture (own_restore) until the next shot or life. */
+static int aya_dead(void) { return aya_live() && rdf(s_aya + 0x36cu) <= 0.0f; }
+static void own_view(uint32_t src) {
+    /* (five seconds after her death her object isn't run any more, but the view stays) */
+    if (s_own && (s_style != 1 || src != s_tgt_obj || s_suspended || (aya_live() && !aya_dead()))) s_own = 0;
+    if (s_own || s_style != 1 || src != s_tgt_obj || s_suspended || !s_view_ok || !aya_dead()) return;
+    float t[3], e[3], w = 0.0f, o = 0.0f, de = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        t[i] = rdf(src + 0x20 + 4 * i); e[i] = rdf(src + 0x10 + 4 * i);
+        w += (t[i] - s_tgt_written[i]) * (t[i] - s_tgt_written[i]);
+        o += (t[i] - s_tgt_orig[i]) * (t[i] - s_tgt_orig[i]);
+        de += (e[i] - s_view_eye[i]) * (e[i] - s_view_eye[i]);
+    }
+    if (w >= o || de > 60.0f * 60.0f) return;        /* set afresh after all */
+    for (int i = 0; i < 3; i++) {
+        const float d = s_tgt_written[i] - s_tgt_orig[i];
+        wrf(src + 0x20 + 4 * i, t[i] - d); wrf(src + 0x10 + 4 * i, e[i] - d);
+    }
+    s_own = 1;
+}
+/* Every pad read, between the picture and the game's next move of its camera. */
+static void own_restore(void) {
+    if (!s_own || s_suspended || s_ticks - s_hook_tick > 1) return;
+    for (int i = 0; i < 3; i++)                      /* only while it is still our view that is in there */
+        if (rdf(s_tgt_obj + 0x20 + 4 * i) != s_tgt_written[i] || rdf(s_tgt_obj + 0x10 + 4 * i) != s_view_eye[i]) return;
+    for (int i = 0; i < 3; i++) { wrf(s_tgt_obj + 0x20 + 4 * i, s_tgt_orig[i]); wrf(s_tgt_obj + 0x10 + 4 * i, s_eye_orig[i]); }
 }
 
 static void check_cut(uint32_t src) {
@@ -956,7 +996,12 @@ static void fov_observe(float fov) {
 static void update_special(uint32_t src) {
     float fov = rdf(src + 0x50);
     const int fov_ok = fov > 0.05f && fov < 4.0f;
-    if (fov_ok && !s_btn_special) fov_observe(fov);
+    /* A hit takes the aim away for up to three seconds (no pose, no flag) with L still held and the aim
+     * camera on. Its field of view was learned as the follow camera's then, at once with the left stick
+     * pushed (walk_n below): from there on the real follow camera counted as the special one, and the
+     * view flew 100 degrees and 2000 units between the two at every hit and every L. */
+    const int aim_hit = s_aiming && s_suspended && s_sp_aim;
+    if (fov_ok && !s_btn_special && !aim_hit) fov_observe(fov);
     const float std = fov_standard();
     int by_fov = fov_ok && std > 0.0f && fabsf(fov - std) > 0.02f * std;
     {   /* After L is let go the game blends back over ten frames. A handgun hardly zooms, so its
@@ -973,7 +1018,7 @@ static void update_special(uint32_t src) {
          * right stick stopped turning it (issue #27). A "special" view while Aya is walked with
          * the left stick for a second is the follow camera: take its fov as the standard. */
         static int walk_n = 0;
-        walk_n = by_fov && !s_btn_special && s_moving ? walk_n + 1 : 0;
+        walk_n = by_fov && !s_btn_special && !aim_hit && s_moving ? walk_n + 1 : 0;
         if (walk_n > 30) {
             for (int i = 0; i < 300; i++) fov_observe(fov);   /* outweighs what was learned */
             walk_n = 0; by_fov = 0;
@@ -998,6 +1043,7 @@ static void update_special(uint32_t src) {
                     special ? "special" : "follow", fov, std,
                     s_btn_special ? "button held" : by_fov ? "fov differs" : "back to normal");
         s_suspended = special;
+        if (special) s_sp_tick = s_ticks;
         s_ae_on = 0;
         s_soft = special && s_l_noaim;
     }
@@ -1018,7 +1064,9 @@ static void update_special(uint32_t src) {
 static void aim_check(uint32_t src) {
     static int miss = 0, pv_ok = 0;
     static float pv_yaw, pv_pitch;
-    if (!(s_free_aim && s_aiming && s_aim_active && s_aim_moved)) { miss = pv_ok = 0; return; }
+    /* While she is hit the game drops the aim (flag 0, no pose for a second or more), so nothing can
+     * follow: that looked like a scope, and the stick then walked her until L was let go. */
+    if (!(s_free_aim && s_aiming && s_aim_active && s_aim_moved && aim_flag() && s_ticks - s_pose_tick <= 4)) { miss = pv_ok = 0; return; }
     const float dx = rdf(src + 0x20) - rdf(src + 0x10), dy = rdf(src + 0x24) - rdf(src + 0x14), dz = rdf(src + 0x28) - rdf(src + 0x18);
     const float h = sqrtf(dx * dx + dz * dz);
     if (h < 1.0f) return;
@@ -1096,6 +1144,7 @@ static float s_shown_vs[VS_N], s_shown_vel[VS_N];
 static double s_shown_t;
 static float s_ae_raw[6], s_ae_wrote[6];             /* the game's own aim view, and what we left in its place */
 static int s_ae_live = 0, s_ae_lock_n = 0;           /* s_ae_live: aim camera frames so far */
+static int s_ae_lost = 0;                            /* she was hit out of the aim, up to 4 frames ago */
 static int s_ae_hand = 0;                            /* the stick is turning the aim: ease the rest only */
 static int s_held = 0;                               /* classic: the last view was held (L down, no aim yet) */
 static unsigned s_ae_until;
@@ -1219,10 +1268,13 @@ static void aim_ease(uint32_t src) {
     float v[6]; view_rd(src, v);
     if (s_ae_live && memcmp(v, s_ae_wrote, sizeof(v)) == 0) memcpy(v, s_ae_raw, sizeof(v));   /* not rewritten: ours */
     const uint32_t lock = MEM_R32(s_aya + 0x434u);
-    if (!s_ae_live) { memcpy(s_ae_raw, s_shown, sizeof(v)); s_ae_lock = lock; s_ae_lock_n = 0; }
+    if (!s_ae_live) { memcpy(s_ae_raw, s_shown, sizeof(v)); s_ae_lock = lock; s_ae_lock_n = s_ae_lost = 0; }
     if (lock != s_ae_lock) { s_ae_lock = lock; s_ae_lock_n = 6; } else if (s_ae_lock_n) s_ae_lock_n--;
+    /* A hit takes the aim away for a second or more, and a stick held through it turns the aim unseen:
+     * when the aim is back the game's camera went after it at up to 15 degrees a frame. */
+    if (s_aiming && s_aim_active && !aim_flag()) s_ae_lost = 4; else if (s_ae_lost) s_ae_lost--;
     const int fresh = s_aiming ? s_ticks - s_l_tick <= AIM_FRESH && !s_aim_moved : s_ticks - s_rel_tick <= AIM_FRESH_REL;
-    if (!s_ae_on && (fresh || s_ae_lock_n) && view_cut(s_ae_raw, v)) spring_start();
+    if (!s_ae_on && (fresh || s_ae_lock_n || s_ae_lost) && view_cut(s_ae_raw, v)) spring_start();
     /* Aiming starts level, also when the camera was looking down at her from close by (near a wall):
      * up to 18 degrees in one frame. With the stick already turning the aim, that is eased too, but
      * the turn itself is the player's and goes straight through (#31). */
@@ -1350,6 +1402,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             const int zoom = aim_zooming(s->r[5]);
             if (zoom) s_aim_cam = 1;
             if (zoom || (aim_held() && aim_flag())) s_btn_special = 1;
+            own_view(s->r[5]);
             check_cut(s->r[5]);
             update_special(s->r[5]);
             if (!s_suspended) {
@@ -1392,10 +1445,15 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
                     rdf(src + 0x10), rdf(src + 0x14), rdf(src + 0x18), rdf(src + 0x20), rdf(src + 0x24), rdf(src + 0x28));
                 if (s_in_on) ease_view(src, s_in_eye, s_in_tgt, s_in_t0, &s_in_on);
                 aim_check(src);                     /* the game's own view, before ours goes in */
-                early_aim_latch(src, 1);
+                /* L again while the last aim still zooms back (quick presses, dodge rolls): that view
+                 * has moved on from our last follow view, putting it back was a jump */
+                early_aim_latch(src, s_sp_tick - s_l_tick < 0x80000000u);
                 aim_ease(src);
                 for (int i = 0; i < 3; i++) { s_sp_eye[i] = rdf(src + 0x10 + 4 * i); s_sp_tgt[i] = rdf(src + 0x20 + 4 * i); }
                 s_sp_ok = 1; if (aim_held() && !s_l_noaim) s_sp_aim = 1;
+                /* ... and the new aim starts where the last one looked, not where the camera did before it */
+                const float lx = s_sp_tgt[0] - s_sp_eye[0], lz = s_sp_tgt[2] - s_sp_eye[2];
+                if (s_sp_aim && !s_aiming && lx * lx + lz * lz > 1.0f) s_view_look = atan2f(lx, lz);
             }
             if (!s_suspended) { s_ae_live = 0; if (s_style) s_ae_on = 0; }
             else s_held = 0;
