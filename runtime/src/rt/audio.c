@@ -54,12 +54,94 @@ static int   s_mute;
 
 static int16_t clamp16(int32_t v) { return v < -32768 ? -32768 : v > 32767 ? 32767 : (int16_t)v; }
 
+/* The next block of the mix, for the device or (none there) for nobody: the playhead moves on. */
+static void take_block(int16_t *out) {
+    static int hole = FADE_FRAMES;                         /* frames since the sound ran out */
+    static int32_t lastL = 0, lastR = 0;
+    EnterCriticalSection(&s_lock);
+    uint64_t ahead = 0;
+    for (int c = 0; c < 8; c++) if (s_chw[c] > s_play + ahead) ahead = s_chw[c] - s_play;
+    for (int i = 0; i < BLOCK_FRAMES; i++) {
+        uint32_t idx = (uint32_t)((s_play + (uint64_t)i) & RING_MASK);
+        if ((uint64_t)i < ahead) {
+            out[i * 2 + 0] = clamp16(lastL = s_accL[idx]);
+            out[i * 2 + 1] = clamp16(lastR = s_accR[idx]);
+            hole = 0;
+        } else {   /* nothing there yet: let the last sample die away instead of cutting it off */
+            const int k = hole < FADE_FRAMES ? FADE_FRAMES - ++hole : 0;
+            out[i * 2 + 0] = (int16_t)(clamp16(lastL) * k / FADE_FRAMES);
+            out[i * 2 + 1] = (int16_t)(clamp16(lastR) * k / FADE_FRAMES);
+        }
+        s_accL[idx] = s_accR[idx] = 0;
+    }
+    s_play += BLOCK_FRAMES;
+    LeaveCriticalSection(&s_lock);
+    if (s_dump) {
+        fwrite(out, 4, BLOCK_FRAMES, s_dump); fflush(s_dump);
+        fprintf(s_dumpq, "%lu %llu\n", (unsigned long)GetTickCount(), (unsigned long long)ahead); fflush(s_dumpq);
+    }
+    if (s_mute) memset(out, 0, BLOCK_FRAMES * 4);
+}
+
+/* The device can go away while playing (USB headset pulled out, the only monitor with speakers
+ * switched off): then no block ever comes back, the playhead stands still, and the game's sound
+ * thread and movies, which wait for it, stop for good. So without a device the clock moves the
+ * playhead, and a new one is looked for every 2 seconds (also when there was none at the start).
+ * SR_AUDIOFAIL=<s>[,<s>]: tests, the device is gone from the first second to the second one. */
+#define DEAD_MS 1000                                       /* blocks take 23 ms: none in this long = gone */
+static int test_gone(void) {
+    static int from = -1, to; static DWORD t0;
+    if (from < 0) {
+        const char *e = getenv("SR_AUDIOFAIL"); from = to = 0; t0 = GetTickCount();
+        if (e && sscanf(e, "%d,%d", &from, &to) < 2) to = 1 << 20;
+    }
+    if (!to) return 0;
+    const DWORD s = (GetTickCount() - t0) / 1000;
+    return s >= (DWORD)from && s < (DWORD)to;
+}
+
+static int device_open(void) {
+    WAVEFORMATEX wf = {0};
+    wf.wFormatTag = WAVE_FORMAT_PCM;
+    wf.nChannels = 2;
+    wf.nSamplesPerSec = 44100;
+    wf.wBitsPerSample = 16;
+    wf.nBlockAlign = 4;
+    wf.nAvgBytesPerSec = 44100 * 4;
+    if (test_gone() || waveOutOpen(&s_wo, WAVE_MAPPER, &wf, (DWORD_PTR)s_event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) { s_wo = NULL; return 0; }
+    for (int i = 0; i < NUM_BLOCKS; i++) {
+        memset(&s_hdr[i], 0, sizeof(WAVEHDR));
+        s_hdr[i].lpData = (LPSTR)s_blk[i];
+        s_hdr[i].dwBufferLength = BLOCK_FRAMES * 4;
+        waveOutPrepareHeader(s_wo, &s_hdr[i], sizeof(WAVEHDR));
+        s_hdr[i].dwFlags |= WHDR_DONE;                     /* available immediately */
+    }
+    return 1;
+}
+
+static void device_close(void) {
+    waveOutReset(s_wo);
+    for (int i = 0; i < NUM_BLOCKS; i++) waveOutUnprepareHeader(s_wo, &s_hdr[i], sizeof(WAVEHDR));
+    waveOutClose(s_wo); s_wo = NULL;
+}
+
 static DWORD WINAPI feeder(LPVOID arg) {
     (void)arg;
     int next = 0, primed = 0;
-    int hole = FADE_FRAMES;                                /* frames since the sound ran out */
-    int32_t lastL = 0, lastR = 0;
+    static int16_t nobody[BLOCK_FRAMES * 2];
+    DWORD done_at = GetTickCount(), tried = done_at, clock = done_at;   /* last block taken; last try to open; playhead's time without a device */
     while (s_run) {
+        if (!s_wo) {
+            Sleep(10);
+            const DWORD now = GetTickCount();
+            if (now - clock > 1000) clock = now;           /* the PC slept: don't catch up */
+            while (now - clock >= BLOCK_FRAMES * 1000 / 44100) { take_block(nobody); clock += BLOCK_FRAMES * 1000 / 44100; }
+            if (now - tried < 2000) continue;
+            tried = now;
+            if (!device_open()) continue;
+            fprintf(stderr, "audio: sound device open again\n");
+            next = 0; primed = 0; done_at = now;
+        }
         WaitForSingleObject(s_event, 100);
         if (primed) {   /* every block done = the device ran dry before we refilled it */
             int done = 0;
@@ -67,36 +149,20 @@ static DWORD WINAPI feeder(LPVOID arg) {
             if (done == NUM_BLOCKS) s_dry++;
         }
         primed = 1;
-        while (s_run) {
+        int gone = 0;
+        while (s_run && !gone) {
             WAVEHDR *h = &s_hdr[next];
             if (!(h->dwFlags & WHDR_DONE)) break;          /* block still queued */
-            int16_t *out = s_blk[next];
-            EnterCriticalSection(&s_lock);
-            uint64_t ahead = 0;
-            for (int c = 0; c < 8; c++) if (s_chw[c] > s_play + ahead) ahead = s_chw[c] - s_play;
-            for (int i = 0; i < BLOCK_FRAMES; i++) {
-                uint32_t idx = (uint32_t)((s_play + (uint64_t)i) & RING_MASK);
-                if ((uint64_t)i < ahead) {
-                    out[i * 2 + 0] = clamp16(lastL = s_accL[idx]);
-                    out[i * 2 + 1] = clamp16(lastR = s_accR[idx]);
-                    hole = 0;
-                } else {   /* nothing there yet: let the last sample die away instead of cutting it off */
-                    const int k = hole < FADE_FRAMES ? FADE_FRAMES - ++hole : 0;
-                    out[i * 2 + 0] = (int16_t)(clamp16(lastL) * k / FADE_FRAMES);
-                    out[i * 2 + 1] = (int16_t)(clamp16(lastR) * k / FADE_FRAMES);
-                }
-                s_accL[idx] = s_accR[idx] = 0;
-            }
-            s_play += BLOCK_FRAMES;
-            LeaveCriticalSection(&s_lock);
-            if (s_dump) {
-                fwrite(out, 4, BLOCK_FRAMES, s_dump); fflush(s_dump);
-                fprintf(s_dumpq, "%lu %llu\n", (unsigned long)GetTickCount(), (unsigned long long)ahead); fflush(s_dumpq);
-            }
-            if (s_mute) memset(out, 0, BLOCK_FRAMES * 4);
+            done_at = GetTickCount();
+            take_block(s_blk[next]);
             h->dwFlags &= ~WHDR_DONE;
-            waveOutWrite(s_wo, h, sizeof(*h));
+            gone = waveOutWrite(s_wo, h, sizeof(*h)) != MMSYSERR_NOERROR || test_gone();
             next = (next + 1) % NUM_BLOCKS;
+        }
+        if (gone || GetTickCount() - done_at > DEAD_MS) {
+            fprintf(stderr, "audio: the sound device is gone, waiting for another one\n");
+            device_close();
+            clock = GetTickCount(); tried = clock - 2000;  /* look for another one at once */
         }
     }
     return 0;
@@ -106,34 +172,17 @@ int sr_audio_init(void) {
     if (s_inited) return s_ok;
     s_inited = 1;
     if (getenv("SR_NOAUDIO")) return s_ok = 0;
-    WAVEFORMATEX wf = {0};
-    wf.wFormatTag = WAVE_FORMAT_PCM;
-    wf.nChannels = 2;
-    wf.nSamplesPerSec = 44100;
-    wf.wBitsPerSample = 16;
-    wf.nBlockAlign = 4;
-    wf.nAvgBytesPerSec = 44100 * 4;
     s_event = CreateEventA(NULL, FALSE, FALSE, NULL);
-    if (waveOutOpen(&s_wo, WAVE_MAPPER, &wf, (DWORD_PTR)s_event, 0, CALLBACK_EVENT) != MMSYSERR_NOERROR) {
-        fprintf(stderr, "audio: waveOutOpen failed (silent run)\n");
-        return s_ok = 0;
-    }
+    fprintf(stderr, device_open() ? "audio: waveOut 44100 Hz stereo open\n" : "audio: no sound device (silent until there is one)\n");
     InitializeCriticalSection(&s_lock);
     { const char *m = getenv("SR_MUTE"); s_mute = m && m[0] == '1'; }
     { const char *d = getenv("SR_MIXDUMP");
       if (d) { char q[600]; snprintf(q, sizeof q, "%s.q", d); s_dump = fopen(d, "wb"); s_dumpq = fopen(q, "w"); if (!s_dumpq) s_dump = NULL; } }
-    for (int i = 0; i < NUM_BLOCKS; i++) {
-        s_hdr[i].lpData = (LPSTR)s_blk[i];
-        s_hdr[i].dwBufferLength = BLOCK_FRAMES * 4;
-        waveOutPrepareHeader(s_wo, &s_hdr[i], sizeof(WAVEHDR));
-        s_hdr[i].dwFlags |= WHDR_DONE;                     /* available immediately */
-    }
     s_run = 1;
     s_thread = CreateThread(NULL, 0, feeder, NULL, 0, NULL);
     /* it only copies a block every 23 ms, but a busy PC must not make it late */
     if (s_thread) SetThreadPriority(s_thread, THREAD_PRIORITY_TIME_CRITICAL);
     SetEvent(s_event);
-    fprintf(stderr, "audio: waveOut 44100 Hz stereo open\n");
     return s_ok = 1;
 }
 

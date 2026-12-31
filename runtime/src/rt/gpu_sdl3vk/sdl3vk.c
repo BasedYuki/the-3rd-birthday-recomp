@@ -226,22 +226,27 @@ static void bind_load(void) {
         if (!SDL_strcasecmp(id, "binds_version")) { version = atoi(eq + 1); continue; }
         if (!SDL_strcasecmp(id, "bumpers_are_l_r")) { s_bump_too = atoi(eq + 1) != 0; continue; }
         if (!SDL_strcasecmp(id, "mouse_camera")) { s_mouse_on = atoi(eq + 1) != 0; continue; }
-        if (!SDL_strcasecmp(id, "mouse_sensitivity")) { s_mouse_sens = (float)atof(eq + 1); continue; }
+        if (!SDL_strcasecmp(id, "mouse_sensitivity")) {
+            const float v = (float)atof(eq + 1);
+            s_mouse_sens = v >= -10.0f && v <= 10.0f ? v : 1.0f;   /* a typo or nan: normal */
+            continue;
+        }
         if (!SDL_strcasecmp(id, "mouse_invert_y")) { s_mouse_inv = atoi(eq + 1) != 0; continue; }
         if (!SDL_strcasecmp(id, "mouse_buttons_fire_aim")) { s_mouse_btn = atoi(eq + 1) != 0; continue; }
         if (!SDL_strcasecmp(id, "keyboard_smoothing")) { s_kbd_smooth = atoi(eq + 1) != 0; continue; }
         if (!SDL_strcasecmp(id, "left_stick_deadzone") || !SDL_strcasecmp(id, "right_stick_deadzone")) {
             float v = (float)atof(eq + 1);
-            v = v < 0.0f ? 0.0f : v > 0.6f ? 0.6f : v;
+            v = !(v > 0.0f) ? 0.0f : v > 0.6f ? 0.6f : v;   /* also for nan: the camera would never get rid of it */
             if (id[0] == 'l' || id[0] == 'L') s_dz_l = v; else s_dz_r = v;
             continue;
         }
         int a = -1; for (int i = 0; i < BA_COUNT; i++) if (!SDL_strcasecmp(id, k_acts[i].id)) a = i;
         if (a < 0) continue;
         if (a == BA_REPORT) has_report = 1;
-        char *keys = eq + 1, *bar = strchr(keys, '|'), *pad = (char *)"";
+        char none[1] = "";   /* no second key or no pad on the line; trim() writes, so not a literal */
+        char *keys = eq + 1, *bar = strchr(keys, '|'), *pad = none;
         if (bar) { *bar = 0; pad = bar + 1; }
-        char *c = strchr(keys, ','), *k1 = (char *)"";
+        char *c = strchr(keys, ','), *k1 = none;
         if (c) { *c = 0; k1 = c + 1; }
         trim(keys); trim(k1); trim(pad);
         s_bind[a].key[0] = *keys ? key_from_name(keys) : SDL_SCANCODE_UNKNOWN;
@@ -374,6 +379,8 @@ static void vq_push(int kind, int a, int b) {
 void sdl3vk_vpad_button(int button, int down) { vq_push(0, button, down); }
 void sdl3vk_vpad_axis(int axis, int value) { vq_push(1, axis, value); }
 void sdl3vk_vmouse_button(int button, int down) { vq_push(2, button, down); }   /* tests: a mouse click event */
+void sdl3vk_vpad_plug(int on) { vq_push(3, on, 0); }   /* tests: pull the pad out / plug one in */
+static void vpad_attach(void);
 static void vq_apply(void) {
     while (s_vq_r != s_vq_w) {
         const int *q = s_vq[s_vq_r & 63];
@@ -382,6 +389,11 @@ static void vq_apply(void) {
             e.type = q[2] ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
             e.button.windowID = s_win ? SDL_GetWindowID(s_win) : 0; e.button.button = (Uint8)q[1]; e.button.down = q[2] != 0;
             SDL_PushEvent(&e);
+        } else if (q[0] == 3) {
+            if (!q[1] && s_vjoy) {
+                const SDL_JoystickID id = SDL_GetJoystickID(s_vjoy);
+                SDL_CloseJoystick(s_vjoy); s_vjoy = NULL; SDL_DetachVirtualJoystick(id);
+            } else if (q[1] && !s_vjoy) vpad_attach();
         } else if (s_vjoy) {
             const bool ok = q[0] == 0 ? SDL_SetJoystickVirtualButton(s_vjoy, q[1], q[2] != 0)
                                       : SDL_SetJoystickVirtualAxis(s_vjoy, q[1], (Sint16)q[2]);
@@ -1019,6 +1031,20 @@ int sdl3vk_render_scale(void) {
 
 /* ---- init --------------------------------------------------------------------------- */
 
+static void vpad_attach(void) {   /* tests: a virtual Xbox-style pad driven by ctrl_server.c */
+    SDL_VirtualJoystickDesc d;
+    SDL_INIT_INTERFACE(&d);
+    d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    d.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    d.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;   /* standard layout: index = SDL button */
+    d.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
+    d.name = "SR virtual pad";
+    const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
+    s_vjoy = id ? SDL_OpenJoystick(id) : NULL;
+    fprintf(stderr, "sdl3vk: virtual pad %s\n", s_vjoy ? "attached" : SDL_GetError());
+}
+
 int sdl3vk_init(const char *title) {
     if (getenv("SR_VPAD")) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");   /* tests drive an unfocused window */
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -1181,19 +1207,7 @@ int sdl3vk_init(const char *title) {
 
     if (!create_swapchain()) return 0;
 
-    if (getenv("SR_VPAD")) {   /* tests: a virtual Xbox-style pad driven by ctrl_server.c */
-        SDL_VirtualJoystickDesc d;
-        SDL_INIT_INTERFACE(&d);
-        d.type = SDL_JOYSTICK_TYPE_GAMEPAD;
-        d.naxes = SDL_GAMEPAD_AXIS_COUNT;
-        d.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
-        d.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1u;   /* standard layout: index = SDL button */
-        d.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1u;
-        d.name = "SR virtual pad";
-        const SDL_JoystickID id = SDL_AttachVirtualJoystick(&d);
-        s_vjoy = id ? SDL_OpenJoystick(id) : NULL;
-        fprintf(stderr, "sdl3vk: virtual pad %s\n", s_vjoy ? "attached" : SDL_GetError());
-    }
+    if (getenv("SR_VPAD")) vpad_attach();
     if (SDL_HasGamepad()) {
         int npads = 0;
         SDL_JoystickID *ids = SDL_GetGamepads(&npads);

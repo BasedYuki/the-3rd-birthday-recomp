@@ -1168,20 +1168,28 @@ static void tex_evict_lru(void) {
     }
 }
 
+/* In bands that fit the staging ring: a texture pack's 4096x4096 image is 64 MB, the ring 32. */
 static int tex_upload(VkImage img, const uint32_t *px, int w, int h) {
-    const uint32_t uo = up_alloc((uint32_t)w * (uint32_t)h * 4);
-    memcpy(s_up_map + uo, px, (size_t)w * (size_t)h * 4);
-    if (!cmd_begin()) return 0;
+    const size_t row = (size_t)w * 4;
+    const int band = (int)(UP_SIZE / row);
     VkImageLayout lay = VK_IMAGE_LAYOUT_UNDEFINED;
-    to_layout(s_cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, &lay, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
-    VkBufferImageCopy bic = {0};
-    bic.bufferOffset = uo;
-    bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    bic.imageSubresource.layerCount = 1;
-    bic.imageExtent.width = (uint32_t)w; bic.imageExtent.height = (uint32_t)h; bic.imageExtent.depth = 1;
-    vkCmdCopyBufferToImage(s_cmd, s_up, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
-    to_layout(s_cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, &lay, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-    return cmd_submit();
+    for (int y = 0; y < h; y += band) {
+        const int n = h - y < band ? h - y : band;
+        const uint32_t uo = up_alloc((uint32_t)(row * (size_t)n));
+        memcpy(s_up_map + uo, px + (size_t)y * (size_t)w, row * (size_t)n);
+        if (!cmd_begin()) return 0;
+        to_layout(s_cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, &lay, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        VkBufferImageCopy bic = {0};
+        bic.bufferOffset = uo;
+        bic.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        bic.imageSubresource.layerCount = 1;
+        bic.imageOffset.y = y;
+        bic.imageExtent.width = (uint32_t)w; bic.imageExtent.height = (uint32_t)n; bic.imageExtent.depth = 1;
+        vkCmdCopyBufferToImage(s_cmd, s_up, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bic);
+        if (y + n >= h) to_layout(s_cmd, img, VK_IMAGE_ASPECT_COLOR_BIT, &lay, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (!cmd_submit()) return 0;
+    }
+    return 1;
 }
 
 static int tex_make(const uint32_t *px, int w, int h, int linear, int clamp_u, int clamp_v,

@@ -21,6 +21,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <io.h>
 
 /* SceUtilitySavedataParam offsets */
 enum {
@@ -116,6 +117,7 @@ static int write_file(const char *dir, const char *name, const uint8_t *data, ui
     if (!f) return 0;
     int ok = !n || fwrite(data, 1, n, f) == n;
     ok = fflush(f) == 0 && ok;
+    _commit(_fileno(f));   /* on the disk before it replaces the old save: a power cut leaves one of the two */
     fclose(f);
     if (ok) ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
     if (!ok) DeleteFileA(tmp);
@@ -276,7 +278,7 @@ static void load_sfo_param(uint32_t param, const char *dir) {
     if (!f) return;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n <= 20 || n > (1 << 20)) { fclose(f); return; }
-    uint8_t *b = (uint8_t *)malloc((size_t)n);
+    uint8_t *b = (uint8_t *)calloc(1, (size_t)n + 1);   /* + 1: a key at the end of a damaged file still ends */
     if (!b || fread(b, 1, (size_t)n, f) != (size_t)n) { free(b); fclose(f); return; }
     fclose(f);
     if (memcmp(b, "\0PSF", 4) != 0) { free(b); return; }
@@ -287,7 +289,8 @@ static void load_sfo_param(uint32_t param, const char *dir) {
         uint16_t keyOff, fmt; uint32_t len, dataOff;
         memcpy(&keyOff, ix + 0, 2); memcpy(&fmt, ix + 2, 2);
         memcpy(&len, ix + 4, 4); memcpy(&dataOff, ix + 12, 4);
-        if (keyStart + keyOff >= (uint32_t)n || dataStart + dataOff + len > (uint32_t)n) continue;
+        /* 64 bits: the numbers of a damaged file must not wrap around the check */
+        if ((uint64_t)keyStart + keyOff >= (uint64_t)n || (uint64_t)dataStart + dataOff + len > (uint64_t)n) continue;
         const char *key = (const char *)b + keyStart + keyOff;
         const uint8_t *val = b + dataStart + dataOff;
         if (fmt == 0x0204 && !strcmp(key, "TITLE"))
@@ -374,20 +377,26 @@ static uint32_t do_load(uint32_t param, const char *game, const char *save) {
         long n = ftell(f);
         fseek(f, 0, SEEK_SET);
         if (n < 0) n = 0;
+        const long full = n;
         if (cap && (uint32_t)n > cap) n = (long)cap;
         size_t rd = dataBuf ? fread(SR_HOST(dataBuf), 1, (size_t)n, f) : 0;
         fclose(f);
         MEM_W32(param + SDP_dataSize, (uint32_t)rd);
         {   /* An encrypted save (made on a PSP, or by PPSSPP with save encryption on) can't be
              * read here: the game then treats it like a cleared save with no word why
-             * (issue #24). Plain saves have a fixed size and first word: say so once. */
+             * (issue #24). Plain saves have a fixed size and first word: say so once. Encryption
+             * adds 16 bytes; a file that isn't longer than a plain save is a damaged one. */
             const int sys = !_stricmp(fileName, "SYSDATA.BIN"), gam = !_stricmp(fileName, "3RDDATA.BIN");
             const uint32_t head = dataBuf && rd >= 4 ? MEM_R32(dataBuf) : 0;
             if ((sys && (rd != 0x4000 || head != 5)) || (gam && (rd != 0x20000 || head != 0x14))) {
-                fprintf(stderr, "savedata: %s is not a plain save (%u bytes, first word %08x): encrypted?\n",
-                        path, (unsigned)rd, head);
-                extern int g_sd_encrypted_notice;
-                if (!g_sd_encrypted_notice) g_sd_encrypted_notice = 1;   /* gui.c shows it on a frame */
+                const int damaged = full <= (sys ? 0x4000 : 0x20000);
+                fprintf(stderr, "savedata: %s is not a plain save (%ld bytes, first word %08x): %s?\n",
+                        path, full, head, damaged ? "damaged" : "encrypted");
+                extern int g_sd_encrypted_notice; extern char g_sd_damaged[24];
+                if (!g_sd_encrypted_notice) {                            /* gui.c shows it on a frame */
+                    g_sd_encrypted_notice = 1;
+                    snprintf(g_sd_damaged, sizeof(g_sd_damaged), "%s", damaged ? save : "");
+                }
             }
         }
         { const char *rw = getenv("SR_READWATCH");   /* debug: SR_READWATCH=<part of the file path> */
@@ -688,7 +697,8 @@ static int sfo_get(const char *dir, const char *key, char *out, int cap) {
     out[0] = 0;
     FILE *f = fopen(path, "rb");
     if (!f) return 0;
-    uint8_t b[8192]; size_t n = fread(b, 1, sizeof(b), f); fclose(f);
+    uint8_t b[8192 + 1]; size_t n = fread(b, 1, sizeof(b) - 1, f); fclose(f);
+    b[n] = 0;                              /* a key at the end of a damaged file still ends */
     if (n < 20 || memcmp(b, "\0PSF", 4)) return 0;
     const uint32_t kt = b[8] | b[9] << 8 | b[10] << 16 | (uint32_t)b[11] << 24;
     const uint32_t dt = b[12] | b[13] << 8 | b[14] << 16 | (uint32_t)b[15] << 24;
@@ -698,7 +708,7 @@ static int sfo_get(const char *dir, const char *key, char *out, int cap) {
         const uint32_t ko = kt + (e[0] | e[1] << 8), len = e[4] | e[5] << 8 | e[6] << 16 | (uint32_t)e[7] << 24;
         const uint32_t dof = dt + (e[12] | e[13] << 8 | e[14] << 16 | (uint32_t)e[15] << 24);
         if (ko >= n || dof >= n || strcmp((const char *)b + ko, key)) continue;
-        int m = (int)len < cap - 1 ? (int)len : cap - 1;
+        int m = len < (uint32_t)cap - 1 ? (int)len : cap - 1;   /* unsigned: a damaged file's length can be anything */
         if (dof + (uint32_t)m > n) m = (int)(n - dof);
         memcpy(out, b + dof, (size_t)m); out[m] = 0;
         return 1;
@@ -788,10 +798,20 @@ static int pick_save(uint32_t param, uint32_t mode, const char *game, char *save
 }
 
 int g_sd_encrypted_notice = 0;             /* 1: an encrypted save was met, tell the player (gui.c) */
-/* The message for an encrypted save; gui.c calls this once a frame can be drawn (the game
+char g_sd_damaged[24];                     /* it is a damaged one: its name (DATA00) */
+/* The message for a save that can't be read; gui.c calls this once a frame can be drawn (the game
  * loads its system data at boot, before there is one). */
 void sr_savedata_encrypted_notice(void) {
     const char *ok[1] = { "OK" };
+    if (g_sd_damaged[0]) {
+        char t[300]; const char *dmg[1] = { t }; int s1 = 0;
+        snprintf(t, sizeof(t), "The file is broken or cut short (PSP\\SAVEDATA\\ULUS10567%s).\n"
+                 "The port keeps copies of earlier saves in memstick\\BACKUP:\n"
+                 "copy the files of the newest good one back into that folder.", g_sd_damaged);
+        const int d = gui_dialog("This save is damaged and can't be read", ok, 1, dmg, &s1, "Enter / A: OK");
+        fprintf(stderr, "savedata: told the player about a damaged save (dialog %d)\n", d);
+        return;
+    }
     const char *why[1] = { "It was made on a PSP or in PPSSPP, and the port only reads plain saves.\n"
                            "In PPSSPP: Settings > System, turn off save data encryption,\n"
                            "load your save there and save once, then copy that save folder here." };

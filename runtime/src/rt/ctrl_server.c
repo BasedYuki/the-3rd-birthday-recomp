@@ -91,6 +91,8 @@ static void handle(SOCKET c, char *line) {
         extern void sdl3vk_vpad_button(int, int); sdl3vk_vpad_button((int)a, (int)b); reply(c, "ok\n");
     } else if (!strcmp(cmd, "vaxis") && sscanf(line, "%*s %lu %ld", &a, (long *)&b) == 2) {  /* SDL gamepad axis, -32768..32767 */
         extern void sdl3vk_vpad_axis(int, int); sdl3vk_vpad_axis((int)a, (int)(long)b); reply(c, "ok\n");
+    } else if (!strcmp(cmd, "vplug") && sscanf(line, "%*s %lu", &a) == 1) {   /* the virtual pad pulled out (0) / plugged in (1) */
+        extern void sdl3vk_vpad_plug(int); sdl3vk_vpad_plug((int)a); reply(c, "ok\n");
     } else if (!strcmp(cmd, "drawlog")) {   /* log every draw of the next whole frame (ge.c DRAW lines) */
         extern volatile int g_drawlog_on; g_drawlog_on = 2; reply(c, "ok\n");
     } else if (!strcmp(cmd, "report")) {
