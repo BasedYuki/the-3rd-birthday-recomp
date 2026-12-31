@@ -3,6 +3,25 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.33 - 2026-12-31
+
+- locking on with several enemies around doesn't whip the camera around anymore. L now goes for an
+  enemy you can see first, and the camera turns over smoothly. thanks #31
+- the camera doesn't fly off anymore when aya gets hit while aiming, or when a monster kills her
+  while holding her
+- getting hit while aiming no longer leaves you walking aya with the aim stick until you let go of L
+- pressing L again right after letting go, or in the middle of a dodge, doesn't jump, and the new
+  aim starts where you're looking
+- 60 fps: lamp glows and neon signs stay on their lamps while the camera turns, and one case where
+  aya could drop out for a single frame is fixed
+- if your sound device goes away while playing (headset unplugged) movies don't freeze anymore, the
+  sound comes back on the next device
+- no more crash from texture packs with very big images (4096x4096), a damaged save, or a typo in
+  controls.cfg
+- a damaged save now says it's damaged and where the backups are, instead of calling it encrypted
+
+if your game is already prepared there's no need to do it again
+
 ## 0.9.32 - 2026-12-26
 
 - the rest of the aim jolt: quick taps of L, and pressing L during or right after a dodge, don't
