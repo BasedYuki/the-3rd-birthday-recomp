@@ -116,6 +116,7 @@ static int s_noaim_area = 0;                         /* the last L here built no
 static float s_press_face[7];                        /* Aya's facing and matrix rows when L was pressed */
 static int s_press_face_ok = 0, s_latched = 0;       /* ... and whether the early aim latch turned her */
 static int s_btn_special = 0;                        /* L or Triangle held (aim / Overdive view) */
+static uint32_t s_gun_tick = 0;                      /* last pad read with a vehicle's gun camera on */
 static int s_suspended = 0;                          /* a special camera is live: no orbit */
 static float s_yaw_off = 0.0f, s_pitch_off = 0.0f;   /* accumulated right-stick orbit */
 static float s_yaw_vel = 0.0f, s_pitch_vel = 0.0f;   /* smoothed turn speed (rad/s) */
@@ -599,13 +600,14 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
      * launcher; with the others it strafes). Without free aim, or when free aim found that the
      * game doesn't follow it (aim_stick), the right stick and the mouse are fed to it. Not while the
      * left stick is pushed: replacing it stopped Aya in the middle of a strafe, for as long as the
-     * right stick was held (#31, #15). */
-    if ((*btn & 0x0100u) && gui_on() && (!s_free_aim || s_aim_stick) && aim_flag() && stick_idle) {
+     * right stick was held (#31, #15). A vehicle's gun is aimed with the stick all the time. */
+    const int gunner = s_gun_tick && s_ticks - s_gun_tick <= 4;
+    if (gui_on() && stick_idle && (gunner || ((*btn & 0x0100u) && (!s_free_aim || s_aim_stick) && aim_flag()))) {
         float rx = 0.0f, ry = 0.0f;
         gui_rstick(&rx, &ry);
         if (s_inv_x) rx = -rx;
         if (s_inv_y) ry = -ry;
-        if ((s_style || s_aim_stick) && rx * rx + ry * ry <= 0.0004f) {   /* the mouse moves the aim */
+        if ((s_style || s_aim_stick || gunner) && rx * rx + ry * ry <= 0.0004f) {   /* the mouse moves the aim */
             /* Mouse motion becomes stick deflection that fades over ~0.1 s: the game reads the
              * pad once per frame (30 Hz) and keeps the latest sample, so a one-sample spike
              * could be missed; steady motion settles at 4x the per-sample amount. */
@@ -992,6 +994,35 @@ static void fov_observe(float fov) {
     s_fov[hit].w += 1.0f / 30.0f;
 }
 
+/* The game says itself which camera is on. Aya's camera object holds them all and the number of the
+ * live one: 1 = the follow camera, 2 = aim, 5 / 7 = Overdive, 10 = a vehicle's gun; a change blends
+ * over ten frames. The follow camera's field of view isn't the same everywhere (the HQ 48 degrees,
+ * missions 40), so after a mission, a long opening scene or a load the learned value was the old one:
+ * the real follow camera counted as special and the right stick did nothing until Aya was walked. */
+#define CAMCTL_VTABLE   0x08C4FC38u
+#define CAMCTL_LIVE     0x1B4u
+#define CAMCTL_BLEND    0x1B0u
+#define EVENTCAM_VTABLE 0x08C56F40u  /* the camera of scripted scenes */
+#define CAM_GUNNER      10
+static int cam_number(uint32_t src) { return MEM_R32(src + 4) == CAMCTL_VTABLE ? (int)MEM_R32(src + CAMCTL_LIVE) : -1; }
+/* Liberation mode uses the follow camera with its own numbers, far and wide: that stays the game's. */
+#define CAMCTL_PRESET   0x330u
+#define PRESET_LIBERATION 3
+static int follow_live(uint32_t src) {
+    return cam_number(src) == 1 && MEM_R32(src + CAMCTL_BLEND) == 0 && MEM_R32(src + CAMCTL_PRESET) != PRESET_LIBERATION;
+}
+/* Never ours to turn: a scripted camera, or the gun of a tank or helicopter (the gun and its sight
+ * stay where they are when only the view turns). After a while their field of view counted as the
+ * follow camera's, or for one frame at every second of pushing the left stick, and the view jumped. */
+static int never_ours(uint32_t src) { return MEM_R32(src + 4) == EVENTCAM_VTABLE || cam_number(src) == CAM_GUNNER; }
+
+/* This is the follow camera's field of view: no need to learn it. */
+static void fov_known(float fov) {
+    float w = 10.0f;
+    for (int i = 0; i < FOV_SLOTS; i++) { if (s_fov[i].w > w) w = s_fov[i].w; s_fov[i].w = 0.0f; }
+    s_fov[0].fov = fov; s_fov[0].w = w;
+}
+
 /* Decide, once per frame on the view camera's source, whether a special camera is live. */
 static void update_special(uint32_t src) {
     float fov = rdf(src + 0x50);
@@ -1001,9 +1032,18 @@ static void update_special(uint32_t src) {
      * pushed (walk_n below): from there on the real follow camera counted as the special one, and the
      * view flew 100 degrees and 2000 units between the two at every hit and every L. */
     const int aim_hit = s_aiming && s_suspended && s_sp_aim;
-    if (fov_ok && !s_btn_special && !aim_hit) fov_observe(fov);
+    const int not_ours = never_ours(src);
+    if (fov_ok && !s_btn_special && !aim_hit && !not_ours) fov_observe(fov);
+    if (fov_ok && !s_btn_special && !aim_hit && follow_live(src)) {
+        const float was = fov_standard();
+        if (fabsf(fov - was) > 0.005f * fov) {
+            fov_known(fov);
+            static int n = 0;
+            if (was > 0.0f && n++ < 100) fprintf(stderr, "twinstick: follow camera fov %.3f here (was %.3f)\n", fov, was);
+        }
+    }
     const float std = fov_standard();
-    int by_fov = fov_ok && std > 0.0f && fabsf(fov - std) > 0.02f * std;
+    int by_fov = not_ours || (fov_ok && std > 0.0f && fabsf(fov - std) > 0.02f * std);
     {   /* After L is let go the game blends back over ten frames. A handgun hardly zooms, so its
          * field of view was within the 2% early in that blend: the direction was then taken from the
          * middle of it, and the view jumped when the game's follow camera really was back (#31,
@@ -1018,9 +1058,10 @@ static void update_special(uint32_t src) {
          * right stick stopped turning it (issue #27). A "special" view while Aya is walked with
          * the left stick for a second is the follow camera: take its fov as the standard. */
         static int walk_n = 0;
-        walk_n = by_fov && !s_btn_special && !aim_hit && s_moving ? walk_n + 1 : 0;
+        walk_n = by_fov && !not_ours && !s_btn_special && !aim_hit && s_moving ? walk_n + 1 : 0;
         if (walk_n > 30) {
-            for (int i = 0; i < 300; i++) fov_observe(fov);   /* outweighs what was learned */
+            fov_known(fov);   /* ten more seconds of it didn't outweigh a long mission: the view flipped
+                               * for one frame at every second of running in Liberation mode */
             walk_n = 0; by_fov = 0;
             fprintf(stderr, "twinstick: follow camera fov relearned (%.3f, was %.3f)\n", fov, std);
         }
@@ -1402,6 +1443,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             const int zoom = aim_zooming(s->r[5]);
             if (zoom) s_aim_cam = 1;
             if (zoom || (aim_held() && aim_flag())) s_btn_special = 1;
+            if (cam_number(s->r[5]) == CAM_GUNNER) s_gun_tick = s_ticks;
             own_view(s->r[5]);
             check_cut(s->r[5]);
             update_special(s->r[5]);
