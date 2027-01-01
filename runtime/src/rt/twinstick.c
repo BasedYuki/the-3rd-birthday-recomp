@@ -790,6 +790,7 @@ static int s_view_ok = 0;
 static float s_col_start[3], s_col_len = 0.0f, s_col_nominal = 0.0f;
 static unsigned s_col_tick = 0;
 
+static float fov_standard(void);
 static void cam_collide(CpuState *s) {
     if (!s_style || !s_abs_valid || s_suspended || s->r[31] != COLLIDE_RA) return;
     const uint32_t pa = s->r[5], va = s->r[6];
@@ -799,17 +800,25 @@ static void cam_collide(CpuState *s) {
     const float len = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
     if (!(len > 1.0f && len < 100000.0f)) return;
     const float yaw = s_abs_yaw, elev = s_abs_elev;
-    float want = len;
+    float want = len, side = 0.0f;
     if (s_style == 1) {                              /* the same framing as rotate_camera */
-        const float side = MODERN_SIDE * len;
+        side = MODERN_SIDE * len;
         want = len * MODERN_DOLLY;
-        p[0] += cosf(yaw) * side; p[2] += -sinf(yaw) * side; p[1] += MODERN_RAISE * want;
+        p[1] += MODERN_RAISE * want;
     }
+    /* From Aya out to where our eye goes, over the shoulder: the line started at the shoulder before,
+     * and with a wall right beside her that point was in the wall already. The sweep then met nothing,
+     * and the camera stood outside the level and looked past it. */
     const float ch = cosf(elev) * want;
+    const float o[3] = { sinf(yaw) * ch + cosf(yaw) * side, sinf(elev) * want, cosf(yaw) * ch - sinf(yaw) * side };
     wrf(pa, p[0]); wrf(pa + 4, p[1]); wrf(pa + 8, p[2]);
-    wrf(va, sinf(yaw) * ch); wrf(va + 4, sinf(elev) * want); wrf(va + 8, cosf(yaw) * ch);
+    for (int i = 0; i < 3; i++) wrf(va + 4 * i, o[i]);
+    /* The room it keeps (30 units) suits the missions' narrow view. The HQ's is wider: looking along a
+     * wall, its corner reached into it. */
+    const float fov = fov_standard();
+    if (fov > 0.7f && fov < 1.5f && s->f[12] > 0.0f) s->f[12] *= fminf(1.4f, tanf(0.5f * fov) / 0.364f * 1.08f);
     memcpy(s_col_start, p, sizeof(p));
-    s_col_len = want; s_col_nominal = len;
+    s_col_len = sqrtf(o[0] * o[0] + o[1] * o[1] + o[2] * o[2]); s_col_nominal = len;
     s_col_tick = s_ticks;
 }
 
@@ -875,12 +884,15 @@ static void rotate_camera(uint32_t base, const char *why) {
         else eased += (wall - eased) * (1.0f - expf(-wdt / (wall < eased ? WALL_IN_TC : WALL_OUT_TC)));
         wall = eased;
         dist = s_col_nominal;                        /* the game's eye is on our line now: its own distance */
-        { static int n = 0; static float last = 1.0f; if (getenv("SR_WALLLOG") && fabsf(wall - last) > 0.05f && n++ < 200) { last = wall; fprintf(stderr, "WALL %.2f\n", wall); } }
+        { static int n = 0; static float last = 1.0f; if (getenv("SR_WALLLOG") && fabsf(wall - last) > 0.05f && n++ < 200) { last = wall; fprintf(stderr, "WALL %.2f nominal %.0f start %.0f %.0f %.0f target %.0f %.0f %.0f\n", wall, s_col_nominal, s_col_start[0], s_col_start[1], s_col_start[2], t[0], t[1], t[2]); } }
     }
     float tw[3] = { t[0], t[1], t[2] };              /* the target written back */
     if (s_style && view) { memcpy(s_tgt_orig, t, sizeof(t)); memcpy(s_eye_orig, e, sizeof(e)); }
     if (s_style == 1 && view) {                      /* over the shoulder: closer, to the side */
-        const float side = MODERN_SIDE * dist * wall;   /* pulled in by a wall: back towards the middle */
+        float side = MODERN_SIDE * dist * wall;      /* pulled in by a wall: back towards the middle */
+        /* The game lets its eye no nearer than 80 units, wall or not. With so little room stay right
+         * behind her: the shift alone took the view into the wall beside her. */
+        if (wall < 1.0f) side *= fmaxf(0.0f, fminf(1.0f, (wall * s_col_len - 80.0f) / 50.0f));
         dist *= MODERN_DOLLY;
         const float rx = cosf(yaw), rz = -sinf(yaw);   /* horizontal, perpendicular to the view */
         tw[0] += rx * side; tw[2] += rz * side; tw[1] += MODERN_RAISE * dist;
