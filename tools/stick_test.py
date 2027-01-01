@@ -6,7 +6,7 @@
   gun    the tank's gun (73): the right stick and the mouse aim the gun, the view isn't turned away from it
 
 TEST_EXE picks the exe, a list of cases runs only those: python tools/stick_test.py home gun"""
-import os, re, shutil, struct, sys
+import json, os, re, shutil, struct, subprocess, sys
 from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drive, scenarios
@@ -57,7 +57,16 @@ def run(case):
     return res
 
 
+def apart(case):
+    """each case in a process and a run folder of its own (drive.py picks the folder by SR_TEST_INST)"""
+    inst = (os.environ.get("SR_TEST_INST") or "9") + str(1 + list(SCENE).index(case))
+    p = subprocess.run([sys.executable, os.path.abspath(__file__), "--one", case], capture_output=True, text=True, env=dict(os.environ, SR_TEST_INST=inst))
+    last = (p.stdout.strip().splitlines() or [""])[-1]
+    return json.loads(last) if last.startswith("[") else [("FAIL", case, "the test stopped: " + p.stderr.strip()[-300:])]
+
+
 if __name__ == "__main__":
-    with ThreadPoolExecutor(3) as ex: R = [r for rs in ex.map(run, sys.argv[1:] or list(SCENE)) for r in rs]
-    for r in R: print("%s  %-14s %s" % r)
+    if sys.argv[1:2] == ["--one"]: print(json.dumps(run(sys.argv[2]))); sys.exit()
+    with ThreadPoolExecutor(3) as ex: R = [r for rs in ex.map(apart, sys.argv[1:] or list(SCENE)) for r in rs]
+    for r in R: print("%s  %-14s %s" % tuple(r))
     bad = sum(r[0] != "PASS" for r in R); print("%d/%d" % (len(R) - bad, len(R))); sys.exit(bad > 0)
