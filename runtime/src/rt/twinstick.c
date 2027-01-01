@@ -1357,6 +1357,41 @@ static int aim_zooming(uint32_t src) {
     return same && aim_held() && !s_l_noaim && aya_live() && fov > 0.05f && fov < 4.0f && d > 0.0005f * fov && d < 0.1f * fov;
 }
 
+/* A wall behind her: the game's aim camera comes up to her from there and goes back out in a single
+ * frame (354 -> 164 units while turning; its follow camera takes 20 a frame). Only that step is
+ * eased, where the eye is from Aya as the view sees it (right, up, forward); the direction she aims
+ * in is not touched, and everything slower goes straight through. */
+#define WALL_STEP 40.0f        /* units in one frame that are a step ... */
+#define WALL_CUT  450.0f       /* ... and too many to be one */
+#define WALL_IN   22.0f        /* spring, 1/s: towards her, where the eye is in the wall meanwhile */
+#define WALL_OUT  13.0f        /* back out again */
+static float s_wall_was[3], s_wall_x[3], s_wall_v[3];   /* the game's offset last frame; ours on top, and its speed */
+static int s_wall_on = 0;
+static void wall_ease(float *v, int restart) {
+    const float yaw = atan2f(v[3] - v[0], v[5] - v[2]), c = cosf(yaw), sn = sinf(yaw);
+    const float dx = v[0] - rdf(s_aya + 0x50u), dz = v[2] - rdf(s_aya + 0x58u);
+    const float now[3] = { dx * c - dz * sn, v[1] - rdf(s_aya + 0x54u), dx * sn + dz * c };
+    float j[3], n = 0.0f, r = 0.0f;
+    for (int i = 0; i < 3; i++) { j[i] = now[i] - s_wall_was[i]; n += j[i] * j[i]; r += s_wall_x[i] * s_wall_x[i]; }
+    memcpy(s_wall_was, now, sizeof(now));
+    if (restart || !(n < 1e12f) || !(r < WALL_CUT * WALL_CUT)) { s_wall_on = 0; }
+    else if (n > WALL_STEP * WALL_STEP && n < WALL_CUT * WALL_CUT) {
+        for (int i = 0; i < 3; i++) s_wall_x[i] -= j[i];
+        s_wall_on = 1;
+    }
+    if (!s_wall_on) { memset(s_wall_x, 0, sizeof(s_wall_x)); memset(s_wall_v, 0, sizeof(s_wall_v)); return; }
+    const float dt = fminf(0.07f, fmaxf(0.005f, (float)(now_s() - s_shown_t)));
+    const float w = s_wall_x[2] < 0.0f ? WALL_IN : WALL_OUT, ex = expf(-w * dt);   /* still further back than the game: on the way in */
+    r = 0.0f;
+    for (int i = 0; i < 3; i++) {
+        const float q = (s_wall_v[i] + w * s_wall_x[i]) * dt;
+        s_wall_v[i] = (s_wall_v[i] - w * q) * ex; s_wall_x[i] = (s_wall_x[i] + q) * ex; r += s_wall_x[i] * s_wall_x[i];
+    }
+    if (r < 1.0f) s_wall_on = 0;
+    const float ox = s_wall_x[0] * c + s_wall_x[2] * sn, oz = s_wall_x[2] * c - s_wall_x[0] * sn;
+    v[0] += ox; v[3] += ox; v[1] += s_wall_x[1]; v[4] += s_wall_x[1]; v[2] += oz; v[5] += oz;
+}
+
 static void aim_ease(uint32_t src) {
     const float fov = rdf(src + 0x50), std = fov_standard();
     if (!(aim_held() || s_sp_aim) || s_l_noaim || !s_shown_ok || !aya_live() ||
@@ -1384,6 +1419,7 @@ static void aim_ease(uint32_t src) {
         if (fabsf(wrap_pi(b[0] - a[0])) > AIM_TURN_MAX * dt) spring_start();
     }
     memcpy(s_ae_raw, v, sizeof(v)); s_ae_live++;
+    wall_ease(v, s_ae_on || s_ae_live <= 1 || !s_aiming);
     if (s_ae_on) spring_step(v, 1);
     for (int i = 0; i < 3; i++) { wrf(src + 0x10 + 4 * i, v[i]); wrf(src + 0x20 + 4 * i, v[3 + i]); }
     memcpy(s_ae_wrote, v, sizeof(v));
