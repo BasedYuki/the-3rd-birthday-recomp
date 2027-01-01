@@ -128,9 +128,10 @@ static int s_aim_pending = 0;                        /* L just pressed: the turn
 static float s_aim_look = 0.0f;                      /* where the view looked when L was pressed */
 static int s_aim_active = 0;                         /* free aim sets Aya's facing */
 static int s_aim_moved = 0;                          /* the mouse / right stick moved the aim (this L press) */
-static float s_aim_turned = 0.0f;                   /* how far they turned it (radians, this L press) */
 #define LOCK_BREAK 0.06f                             /* turn that drops the game's lock-on (radians) ... */
 #define LOCK_BREAK_TC 0.5f                           /* ... within about this many seconds */
+#define LOCK_FOLLOW 1.3f                             /* following the enemy is no turn away from it: up to this much of its own, */
+#define LOCK_LATE   0.3f                             /* ... this much later (seconds) */
 #define AIM_CARRY  24                                /* pad reads a camera turn may run on into the aim */
 static int s_aim_carry = 0;                          /* ... which is not aiming by hand yet */
 static int s_aim_stick = 0;                          /* this aim ignores free aim: feed the stick instead */
@@ -237,6 +238,48 @@ void sr_twinstick_set(int id, float v) {
     cfg_save();
 }
 
+/* The direction her shots take, yaw and pitch: from her gun to her aim point (on a lock-on, the enemy). */
+static void gun_dir(float d[2]) {
+    const float x = rdf(s_aya + 0x1340u) - rdf(s_aya + 0x2f0u), y = rdf(s_aya + 0x1344u) - rdf(s_aya + 0x2f4u), z = rdf(s_aya + 0x1348u) - rdf(s_aya + 0x2f8u);
+    d[0] = atan2f(x, z); d[1] = atan2f(y, sqrtf(x * x + z * z));
+}
+/* The aim direction the game latched when L was pressed (Aya + 0x13a0, a copy at +0x13b0; unit vector):
+ * her aim point, the aim camera and so the crosshair follow it. */
+static void aim_latch(void) {
+    const float cp = cosf(s_aim_pitch), dx = sinf(s_aim_yaw) * cp, dy = sinf(s_aim_pitch), dz = cosf(s_aim_yaw) * cp;
+    for (uint32_t o = 0x13a0; o <= 0x13b0; o += 0x10) { wrf(s_aya + o, dx); wrf(s_aya + o + 4, dy); wrf(s_aya + o + 8, dz); }
+}
+/* Did the player turn the aim away from the locked enemy? Counted as a net turn: the twitching of a
+ * hand on the mouse is no turn, but its path alone came to LOCK_BREAK within half a second. And a turn
+ * that goes along with the enemy's own is following it: a player who kept the mouse on a leaping or
+ * flying enemy lost the lock within a second, though the lock had turned her already. The hand comes
+ * a little after the enemy and goes a little too far: anything between not moving at all and
+ * LOCK_FOLLOW times where the enemy was in the last LOCK_LATE seconds is still with it. */
+static struct { float you[2], enemy[2], at[2], past[16][2], age[16]; uint32_t who; int n; } s_turn = { .who = 0xFFFFFFFFu };   /* yaw, pitch; this L press */
+static void turn_reset(void) { memset(&s_turn, 0, sizeof(s_turn)); s_turn.who = 0xFFFFFFFFu; }
+static int turned_away(float dyaw, float dpitch, float dt) {
+    const float d[2] = { dyaw, dpitch }, k = expf(-dt / LOCK_BREAK_TC);
+    const uint32_t who = locked_on() ? MEM_R32(s_aya + 0x434u) : 0xFFFFFFFFu;
+    float at[2] = { 0.0f, 0.0f }, sum = 0.0f;
+    if (who != 0xFFFFFFFFu) gun_dir(at);
+    const int now = s_turn.n++ & 15;
+    for (int i = 0; i < 16; i++) s_turn.age[i] += dt;
+    s_turn.age[now] = 0.0f;
+    for (int i = 0; i < 2; i++) {
+        float e = who != 0xFFFFFFFFu && who == s_turn.who ? at[i] - s_turn.at[i] : 0.0f, lo = 0.0f, hi = 0.0f;
+        e = atan2f(sinf(e), cosf(e));
+        if (fabsf(e) > 0.5f) e = 0.0f;               /* not a move: the lock's first frame */
+        s_turn.at[i] = at[i];
+        s_turn.you[i] = s_turn.you[i] * k + d[i];
+        s_turn.past[now][i] = s_turn.enemy[i] = s_turn.enemy[i] * k + e;
+        for (int j = 0; j < 16; j++) if (s_turn.age[j] <= LOCK_LATE) { lo = fminf(lo, s_turn.past[j][i]); hi = fmaxf(hi, s_turn.past[j][i]); }
+        const float off = s_turn.you[i] - fmaxf(LOCK_FOLLOW * lo, fminf(LOCK_FOLLOW * hi, s_turn.you[i]));
+        sum += off * off;
+    }
+    s_turn.who = who;
+    return sum > LOCK_BREAK * LOCK_BREAK;
+}
+
 static void own_restore(void);
 static double now_s(void) {
     struct timespec ts; timespec_get(&ts, TIME_UTC);
@@ -290,9 +333,20 @@ void sr_twinstick_tick(void) {
              * dropped the lock in its first frame, so flying ones seemed never to lock (#31). */
             const float turn = fabsf(dyaw) + fabsf(dpitch);
             if (turn < 0.002f || s_ticks - s_l_tick > AIM_CARRY) s_aim_carry = 0;
-            s_aim_turned *= expf(-dt / LOCK_BREAK_TC);
-            if (!(s_aim_carry && locked_on())) s_aim_turned += turn;
-            if (s_aim_turned > LOCK_BREAK) s_aim_moved = 1;
+            const int carried = s_aim_carry && locked_on();
+            if (!s_aim_moved && turned_away(carried ? 0.0f : dyaw, carried ? 0.0f : dpitch, dt)) {
+                s_aim_moved = 1;
+                if (locked_on()) {
+                    /* Go on from the enemy. The aim started level, the way her body faced: with a
+                     * flying one overhead it fell to the horizon at the first turn of the mouse, and
+                     * she shot straight ahead. Now, not at her next aim pose: in a reload the game
+                     * lets go of the lock by itself before that. */
+                    float d[2]; gun_dir(d);
+                    s_aim_yaw = d[0]; s_aim_pitch = d[1]; s_aim_active = 1; s_aim_pending = 0;
+                    static int n = 0;
+                    if (n++ < 40) fprintf(stderr, "twinstick: free aim takes over from the lock-on (yaw %.2f, up %.2f)\n", d[0], d[1]);
+                }
+            }
             s_aim_yaw += dyaw;
             s_aim_pitch += dpitch;
             if (s_aim_pitch > AIM_PITCH_MAX) s_aim_pitch = AIM_PITCH_MAX;
@@ -300,6 +354,9 @@ void sr_twinstick_tick(void) {
             const float pi = 3.14159265f;
             while (s_aim_yaw > pi) s_aim_yaw -= 2.0f * pi;
             while (s_aim_yaw < -pi) s_aim_yaw += 2.0f * pi;
+            /* Reloading (more than a second): she is still in the aim, but there is no aim pose to turn.
+             * The view stood still under the mouse and then jumped all the way at once. */
+            if (s_aim_active && s_aim_moved && aya_live() && !aim_flag() && MEM_R8(s_aya + 0x1621u) == 1) aim_latch();
         }
         return;
     }
@@ -570,7 +627,7 @@ void sr_twinstick_filter(uint32_t *btn, uint8_t *lx, uint8_t *ly) {
     const int stick_idle = abs((int)*lx - 128) < 40 && abs((int)*ly - 128) < 40;
     if (s_free_aim) {                  /* free aim turns Aya itself, from the first frame of aiming */
         if (l && !prev_l && s_view_look_ok && s_ticks - s_hook_tick <= 4) { s_aim_look = s_view_look; s_aim_pending = 1; }
-        if (!l) { aim_release(); s_aim_pending = s_aim_moved = s_aim_stick = 0; s_aim_turned = 0.0f; }
+        if (!l) { aim_release(); s_aim_pending = s_aim_moved = s_aim_stick = 0; turn_reset(); }
     } else if (l && !prev_l && stick_idle && !s_noaim_area && fabsf(s_yaw_off) > 0.2f && s_ticks - s_hook_tick <= 4) {
         /* Turned in place: feeding "stick forward" made her take a step before aiming, on nearly
          * every L press with the modern camera, which is rarely right behind her (#31). The old
@@ -1552,10 +1609,7 @@ int sr_func_hook(CpuState *s, uint32_t addr) {
             /* Absolute: the game reads her facing back from the matrix every frame, so an added
              * turn would add up. */
             s->f[13] = s_aim_yaw;
-            /* The aim direction the game latched when L was pressed (Aya + 0x13a0, a copy at
-             * +0x13b0; unit vector): her aim point, the aim camera and so the crosshair follow it. */
-            const float cp = cosf(s_aim_pitch), dx = sinf(s_aim_yaw) * cp, dy = sinf(s_aim_pitch), dz = cosf(s_aim_yaw) * cp;
-            for (uint32_t o = 0x13a0; o <= 0x13b0; o += 0x10) { wrf(s_aya + o, dx); wrf(s_aya + o + 4, dy); wrf(s_aya + o + 8, dz); }
+            aim_latch();
         }
         break;
     default: break;
