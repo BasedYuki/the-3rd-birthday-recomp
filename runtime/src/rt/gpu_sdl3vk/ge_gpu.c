@@ -1268,17 +1268,79 @@ static uint32_t *tex_upscale(const uint32_t *px, int w, int h, int *rw, int *rh)
 #define FONT_TEX_HASH 0x63ae467143862b79ull
 static int s_prompts = -1;
 void gegpu_set_prompts(int v) { s_prompts = v; }
-static void prompts_patch(uint32_t *px, int w, int h) {
-    if (s_prompts != 1 || w != 512 || h != 256) return;
-    uint64_t th = 1469598103934665603ull;
-    th = fnv64(th, &w, sizeof(w)); th = fnv64(th, &h, sizeof(h));
-    th = fnv64(th, px, (size_t)w * (size_t)h * 4);
-    if (th != FONT_TEX_HASH) return;
+static void prompts_patch(uint32_t *px, int w) {
     for (unsigned i = 0; i < sizeof(s_xbox_patch) / sizeof(s_xbox_patch[0]); i++) {
         const XboxPatch *p = &s_xbox_patch[i];
         for (int y = 0; y < p->h; y++)
             memcpy(px + (size_t)(p->y + y) * (size_t)w + p->x, p->px + y * p->w, (size_t)p->w * 4);
     }
+}
+
+/* Sharp text (graphics.cfg sharp_text): the game's font is 12 pixels high, so at a higher render
+ * scale the linear filter makes wide grey edges out of its grey steps. The font texture, in both
+ * its forms (plain, and white letters with a soft black outline), is drawn up to the render scale
+ * once when it is decoded: a bicubic curve through the letters' coverage, then a narrower edge.
+ * Nothing else is touched; the font is found by its hash like the prompts above. On unless
+ * switched off in the Esc menu. */
+#define FONT_OUTLINE_HASH 0x3bb06af61c50637bull
+#define FONT_EDGE 2.5f                     /* how much narrower the edge gets */
+static int s_sharptext = -1;
+void gegpu_set_sharp_text(int v) { s_sharptext = v; }
+static uint32_t *font_sharpen(const uint32_t *px, int w, int h, uint64_t th, int *rw, int *rh) {
+    const int f = sdl3vk_render_scale() > 4 ? 4 : sdl3vk_render_scale();
+    if (s_sharptext != 1 || f < 2 || (th != FONT_TEX_HASH && th != FONT_OUTLINE_HASH)) return NULL;
+    const int W = w * f, H = h * f, outline = th == FONT_OUTLINE_HASH;
+    uint32_t *out = (uint32_t *)malloc((size_t)W * H * 4);
+    float *row = (float *)malloc((size_t)W * h * 2 * sizeof(float));   /* scaled across: letter, alpha */
+    if (!out || !row) { free(out); free(row); return NULL; }
+    float k[4][4]; int o[4];                            /* Catmull-Rom weights per sub-pixel */
+    for (int i = 0; i < f; i++) {
+        float t = ((float)i + 0.5f) / (float)f - 0.5f;
+        o[i] = t < 0.0f ? -2 : -1; if (t < 0.0f) t += 1.0f;
+        k[i][0] = ((-0.5f * t + 1.0f) * t - 0.5f) * t;  k[i][1] = (1.5f * t - 2.5f) * t * t + 1.0f;
+        k[i][2] = ((-1.5f * t + 2.0f) * t + 0.5f) * t;  k[i][3] = (0.5f * t - 0.5f) * t * t;
+    }
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float c[5], a[5];                               /* the texels x-2 .. x+2 */
+        for (int n = 0; n < 5; n++) {
+            const int sx = x + n - 2 < 0 ? 0 : x + n - 2 >= w ? w - 1 : x + n - 2;
+            const uint32_t p = px[y * w + sx];
+            a[n] = (float)(p >> 24); c[n] = outline ? (float)(p & 0xFF) : a[n];
+        }
+        float *d = row + ((size_t)y * W + (size_t)x * f) * 2;
+        for (int i = 0; i < f; i++, d += 2) {
+            const float *q = k[i], *ci = c + o[i] + 2, *ai = a + o[i] + 2;
+            d[0] = q[0] * ci[0] + q[1] * ci[1] + q[2] * ci[2] + q[3] * ci[3];
+            d[1] = q[0] * ai[0] + q[1] * ai[1] + q[2] * ai[2] + q[3] * ai[3];
+        }
+    }
+    for (int y = 0; y < H; y++) {
+        const float *r[4], *q = k[y % f];
+        for (int n = 0; n < 4; n++) { int sy = y / f + o[y % f] + n; sy = sy < 0 ? 0 : sy >= h ? h - 1 : sy; r[n] = row + (size_t)sy * W * 2; }
+        uint32_t *d = out + (size_t)y * W;
+        for (int x = 0; x < W; x++) {
+            float c = q[0] * r[0][x * 2] + q[1] * r[1][x * 2] + q[2] * r[2][x * 2] + q[3] * r[3][x * 2];
+            c = (c - 127.5f) * FONT_EDGE + 127.5f;
+            c = c < 0.0f ? 0.0f : c > 255.0f ? 255.0f : c;
+            const uint32_t ci = (uint32_t)(int)(c + 0.5f);
+            if (!outline) { d[x] = ci << 24 | 0xFFFFFFu; continue; }
+            float a = q[0] * r[0][x * 2 + 1] + q[1] * r[1][x * 2 + 1] + q[2] * r[2][x * 2 + 1] + q[3] * r[3][x * 2 + 1];
+            a = a < 0.0f ? 0.0f : a > 255.0f ? 255.0f : a;
+            d[x] = (uint32_t)(int)(a + 0.5f) << 24 | ci << 16 | ci << 8 | ci;
+        }
+    }
+    free(row);
+    *rw = W; *rh = H;
+    return out;
+}
+/* The font as it goes to the GPU: the chosen prompts (in place), then sharp text (or NULL). */
+static uint32_t *font_prepare(uint32_t *px, int w, int h, int *rw, int *rh) {
+    if (w != 512 || h != 256 || (s_prompts != 1 && s_sharptext != 1)) return NULL;
+    uint64_t th = 1469598103934665603ull;
+    th = fnv64(th, &w, sizeof(w)); th = fnv64(th, &h, sizeof(h));
+    th = fnv64(th, px, (size_t)w * (size_t)h * 4);
+    if (s_prompts == 1 && th == FONT_TEX_HASH) prompts_patch(px, w);
+    return font_sharpen(px, w, h, th, rw, rh);
 }
 
 static VkDescriptorSet tex_get(void) {
@@ -1294,6 +1356,8 @@ static VkDescriptorSet tex_get(void) {
     if (s_upscale < 0) s_upscale = sdl3vk_cfg_get("tex_upscale", 1);
     key ^= (uint64_t)(s_upscale > 1 ? s_upscale : 0) << 60;   /* a new factor makes new entries */
     if (s_prompts < 0) s_prompts = sdl3vk_cfg_get("button_prompts", 0) != 0;
+    if (s_sharptext < 0) s_sharptext = sdl3vk_cfg_get("sharp_text", 1) != 0;
+    if (s_sharptext && w == 512 && h == 256) key ^= 0x5bd1e9955bd1e995ull;
     key ^= (uint64_t)s_prompts << 63;                          /* and so do other prompts */
     if (s_ge->tex_fmt >= 4 && s_ge->tex_fmt <= 7)
         key ^= clut_hash() | 1;        /* distinct entry per (texture, palette) pair */
@@ -1308,7 +1372,7 @@ static VkDescriptorSet tex_get(void) {
         { const uint64_t t0 = now_us(); ge_decode_tex_rgba(s_texscratch); s_t_texdec += now_us() - t0; }
         int rw = w, rh = h;
         uint32_t *rep = tp_replace(s_texscratch, w, h, &rw, &rh);
-        if (!rep) { prompts_patch(s_texscratch, w, h); rep = tex_upscale(s_texscratch, w, h, &rw, &rh); }
+        if (!rep && !(rep = font_prepare(s_texscratch, w, h, &rw, &rh))) rep = tex_upscale(s_texscratch, w, h, &rw, &rh);
         if (rep && rw == e->w && rh == e->h) {  /* same size as before: just new pixels */
             const int ok = tex_upload(e->img, rep, rw, rh);
             free(rep);
@@ -1340,7 +1404,7 @@ static VkDescriptorSet tex_get(void) {
     memset(e, 0, sizeof(*e));
     int rw = w, rh = h;
     uint32_t *rep = tp_replace(s_texscratch, w, h, &rw, &rh);
-    if (!rep) { prompts_patch(s_texscratch, w, h); rep = tex_upscale(s_texscratch, w, h, &rw, &rh); }
+    if (!rep && !(rep = font_prepare(s_texscratch, w, h, &rw, &rh))) rep = tex_upscale(s_texscratch, w, h, &rw, &rh);
     const int ok = tex_make(rep ? rep : s_texscratch, rep ? rw : w, rep ? rh : h, linear, clamp_u, clamp_v,
                             &e->img, &e->mem, &e->view, &e->smp);
     const int has = rep != NULL;

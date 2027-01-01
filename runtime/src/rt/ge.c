@@ -803,10 +803,11 @@ static uint32_t prim_vtx_addr(uint32_t vbase, uint32_t ibase, int idxfmt, int i,
 typedef struct CVtx CVtx;
 static void ws_clip_x(uint32_t addr, const VFmt *vf, float *x, float *y);
 static float s_draw_ws = 1.0f;   /* x scale for the current draw (1 = untouched) */
+static float s_near_k = 1.0f;    /* widened camera: the PSP view's share of the picture's width (near_wide_tri) */
 static int   s_draw_ws_skip = 0; /* flat draw entirely off the PSP screen: squeezing would show it */
 static int ws_big_on_screen(const VFmt *vf, uint32_t vbase, uint32_t ibase, int idxfmt, int count);
 static void ws_decide(const VFmt *vf, uint32_t vbase, uint32_t ibase, int idxfmt, int count) {
-    s_draw_ws = 1.0f; s_draw_ws_skip = 0; ge.ws_clip = 0;
+    s_draw_ws = 1.0f; s_draw_ws_skip = 0; ge.ws_clip = 0; s_near_k = 1.0f;
     if (g_ge_ws <= 1.001f || ge.fbw != 512 || (ge.fbp & 0xFFFFFF) >= 0x110000) return;
     if (!vf->through && fabsf(ge.proj[15]) < 1e-6f) {   /* perspective */
         extern volatile int g_drawlog_on;
@@ -816,6 +817,7 @@ static void ws_decide(const VFmt *vf, uint32_t vbase, uint32_t ibase, int idxfmt
         const float a = ge.proj[0] != 0.0f ? fabsf(ge.proj[5] / ge.proj[0]) : 480.0f / 272.0f;
         const float k = a / (480.0f / 272.0f * g_ge_ws);
         s_draw_ws = k > 1.0f ? 1.0f : k < 0.2f ? 0.2f : k;
+        if (a > 480.0f / 272.0f * 1.01f) s_near_k = 480.0f / 272.0f / a;
         /* Small draws (quads) on a camera still at 480:272 are the game's screen effects in
          * 3D, sized to the PSP's view: the Overdive colour tint, the finale's black backdrop
          * (four quarter-screen quads), the Game Over smoke and blood. Stretch them like 2D
@@ -1860,6 +1862,43 @@ static int clip_poly_near(const CVtx *in, int n, CVtx *out) {
     return m;
 }
 
+/* Widescreen: what stands beside the camera. The game keeps its camera just far enough from walls
+ * that the near plane does not cut them in the PSP's 480:272 picture. A wider picture sees further
+ * round: a wall next to the camera ended in a straight edge before the side of the screen, with
+ * the sky or whatever lies behind the level in the gap. So the part of a triangle nearer than the
+ * near plane is drawn too, but only left and right of the PSP's view (the middle stays as it is),
+ * and only as near as the wider picture needs: at s_near_k of its distance the near plane is as
+ * wide as the PSP's. Its depth is the nearest there is. */
+static void raster_tri(const Vtx *v0, const Vtx *v1, const Vtx *v2, int persp);
+static void near_wide_tri(const CVtx *cv) {
+    const float b = (1.0f - s_near_k) * ge.proj[14];   /* cz + cw: 0 on the near plane, b (< 0) at s_near_k of it */
+    if (b >= 0.0f || (clip_d_nearz(&cv[0]) >= 0.0f && clip_d_nearz(&cv[1]) >= 0.0f && clip_d_nearz(&cv[2]) >= 0.0f)) return;
+    for (int side = -1; side <= 1; side += 2) {
+        CVtx buf[2][8]; int n = 3, cur = 0;
+        memcpy(buf[0], cv, 3 * sizeof(CVtx));
+        for (int pl = 0; pl < 3 && n >= 3; pl++) {
+            const CVtx *in = buf[cur]; CVtx *out = buf[cur ^ 1]; int m = 0; float d[8];
+            for (int i = 0; i < n; i++)
+                d[i] = pl == 0 ? clip_d_nearz(&in[i]) - b : pl == 1 ? -clip_d_nearz(&in[i]) : (float)side * in[i].cx - s_near_k * in[i].cw;
+            for (int i = 0; i < n; i++) {
+                const int j = (i + 1) % n;
+                if (d[i] >= 0.0f) out[m++] = in[i];
+                if ((d[i] >= 0.0f) != (d[j] >= 0.0f)) clip_lerp_cvtx(&in[i], &in[j], d[i] / (d[i] - d[j]), &out[m++]);
+            }
+            n = m; cur ^= 1;
+        }
+        Vtx p[8]; int ok = n >= 3;
+        for (int i = 0; i < n && ok; i++) {
+            if (buf[cur][i].cw <= NEAR_W) ok = 0;
+            else {   /* z beyond the range as it is: the GPU clamps it after the in-between frame's maths */
+                project_cvtx(&buf[cur][i], &p[i]);
+                p[i].z = buf[cur][i].cz * p[i].rw * decode_float24(ge.viewport_raw[2]) + decode_float24(ge.viewport_raw[5]);
+            }
+        }
+        for (int i = 2; i < n && ok; i++) raster_tri(&p[0], &p[i - 1], &p[i], 1);
+    }
+}
+
 static int s_gelog = -1;
 static int s_gewatch = -1, s_gewatch_after = -1, s_gewatch_limit = -1;
 
@@ -2409,6 +2448,9 @@ static void draw_prim(uint32_t op) {
                     ge.world[9], ge.world[10], ge.world[11], ge.view[9], ge.view[10], ge.view[11]);
         }
         s_vc_gen++;
+        /* only solid level geometry: a character right beside the camera (skinned) would fill the side
+         * of the screen up to the edge of the PSP's view, where the game cuts it away */
+        const int near_wide = s_near_k < 1.0f && s_gpu && ge.depth_clip && !ge.clear && !ge.zwrite_disable && !vf.w_n;
         for (int i = 2; i < count; i++) {
             int i0, i1, i2;
             if      (type == 3) { if (i%3!=2) continue; i0=i-2; i1=i-1; i2=i; }
@@ -2455,6 +2497,7 @@ static void draw_prim(uint32_t op) {
             }
             dcnt[dec]++;
             if (dec != D_DRAW) s_stat.nearclip++;
+            if (near_wide && dec != D_DRAW && dec != D_OOR) near_wide_tri(cv);
 
             /* TRIDEC: per-triangle decision log. First 12 per draw, plus EVERY triangle whose
              * screen bbox covers the SR_PIXWHO probe pixel (drawn or dropped) — the probe
