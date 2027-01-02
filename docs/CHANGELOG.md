@@ -3,6 +3,25 @@
 Versions follow `VERSION` in the repository root; the game and the launcher show it, and the
 update notice compares it with the newest GitHub release. Dates are when the work landed.
 
+## 0.9.34 - 2027-01-02
+
+- the right stick works right away after coming back from a mission, after an opening scene and when
+  you start the game. before, it did nothing until you walked around for a second
+- the right stick and the mouse now aim the gun on the tank
+- locked on and following the enemy with the mouse? the lock stays on now most of the time. and when
+  you take over the aim yourself it goes on from where you were aiming, not from straight ahead
+- you can keep turning while aya reloads
+- aiming with a wall behind aya doesn't make the camera jump in and out anymore
+- standing right next to a wall, the modern camera doesn't end up outside the level anymore (the big
+  black or plain colored areas). it moves closer to aya instead
+- ultrawide: no more gaps of sky next to walls at the sides of the screen
+- new: sharper game text from 2x resolution up. it's on by default, you can turn it off in the esc
+  menu (Sharp text)
+
+thanks to everyone who sent reports through recomplauncher, most of these came from there
+
+if your game is already prepared there's no need to do it again
+
 ## 0.9.33 - 2026-12-31
 
 - locking on with several enemies around doesn't whip the camera around anymore. L now goes for an
